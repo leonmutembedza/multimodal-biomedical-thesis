@@ -2,6 +2,7 @@ FROM apache/airflow:2.10.4
 
 USER root
 COPY . /opt/thesis-ingest
-RUN pip install --no-cache-dir /opt/thesis-ingest
+RUN chown -R airflow:root /opt/thesis-ingest
 
 USER airflow
+RUN pip install --no-cache-dir /opt/thesis-ingest
