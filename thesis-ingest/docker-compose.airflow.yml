@@ -13,6 +13,10 @@ services:
       retries: 10
   airflow:
     image: apache/airflow:2.10.4
+    # The bind-mounted bronze directory must be writable by ingestion tasks.
+    # Running this local development container as root avoids UID mismatches
+    # between Linux hosts and the official Airflow image (UID 50000).
+    user: "0:0"
     depends_on:
       airflow-db:
         condition: service_healthy
@@ -28,7 +32,7 @@ services:
       - ./dags:/opt/airflow/dags
       - .:/opt/thesis-ingest
       - ./bronze:/data/bronze
-    command: bash -c "set -e; pip install -e /opt/thesis-ingest; airflow db migrate; airflow scheduler & exec airflow webserver --port 8080"
+    command: bash -c "set -e; install -d -m 0775 /data/bronze; chmod -R g+rwX /data/bronze; pip install -e /opt/thesis-ingest; airflow db migrate; airflow scheduler & exec airflow webserver --port 8080"
     ports: ["8080:8080"]
 volumes:
   airflow-db:
