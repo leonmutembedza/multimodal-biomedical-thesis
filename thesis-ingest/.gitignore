@@ -1,0 +1,8 @@
+.env
+.venv/
+bronze/
+*.part
+ca.pem
+__pycache__/
+*.py[cod]
+graphify-out/
