@@ -12,7 +12,9 @@ services:
       timeout: 5s
       retries: 10
   airflow:
-    image: apache/airflow:2.10.4
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
     # Match the official Airflow image user. On Linux, make the host bronze
     # directory writable first: sudo chown -R 50000:0 bronze.
     user: "50000:0"
@@ -31,7 +33,7 @@ services:
       - ./dags:/opt/airflow/dags
       - .:/opt/thesis-ingest
       - ./bronze:/data/bronze
-    command: bash -c "set -e; pip install --user -e /opt/thesis-ingest; airflow db migrate; airflow scheduler & exec airflow webserver --port 8080"
+    command: bash -c "set -e; airflow db migrate; airflow scheduler & exec airflow webserver --port 8080"
     ports: ["8080:8080"]
 volumes:
   airflow-db:
