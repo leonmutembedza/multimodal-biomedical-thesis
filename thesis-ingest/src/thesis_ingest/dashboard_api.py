@@ -270,6 +270,113 @@ def record_files(dataset_id: str, record_id: str) -> list[dict[str, Any]]:
     return [dict(zip(("role", "uri", "bytes", "sha256", "source_url", "checksum_verified"), row)) for row in rows]
 
 
+def layer_records(layer: str, dataset_id: str, limit: int = 100, offset: int = 0, search: str = "") -> dict[str, Any]:
+    if layer not in {"silver", "gold"}:
+        raise ValueError("Layer must be silver or gold")
+    settings = get_settings()
+    limit, offset = min(max(limit, 1), 250), max(offset, 0)
+    table = "silver_record" if layer == "silver" else "gold_artifact"
+    with connect(settings.catalog_dsn) as conn:
+        dataset = conn.execute("SELECT name,modality::text FROM catalog.dataset WHERE dataset_id=%s", (dataset_id,)).fetchone()
+        if not dataset:
+            raise ValueError("Dataset not found")
+        count = conn.execute(f"SELECT count(*) FROM catalog.{table} WHERE dataset_id=%s AND source_record_id ILIKE %s", (dataset_id, f"%{search}%")).fetchone()[0]
+        if layer == "silver":
+            rows = conn.execute(
+                """SELECT sr.source_record_id,s.source_subject_id,sr.silver_uri,sr.processing_version,sr.metadata,
+                          (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
+                           WHERE r.dataset_id=sr.dataset_id AND r.source_record_id=sr.source_record_id
+                           ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri,
+                          (SELECT g.gold_uri FROM catalog.gold_artifact g WHERE g.dataset_id=sr.dataset_id AND g.source_record_id=sr.source_record_id ORDER BY g.feature_version DESC LIMIT 1) gold_uri,
+                          (SELECT g.feature_schema FROM catalog.gold_artifact g WHERE g.dataset_id=sr.dataset_id AND g.source_record_id=sr.source_record_id ORDER BY g.feature_version DESC LIMIT 1) gold_schema
+                   FROM catalog.silver_record sr LEFT JOIN catalog.subject s ON s.subject_pk=sr.subject_pk
+                   WHERE sr.dataset_id=%s AND sr.status='complete' AND sr.source_record_id ILIKE %s
+                   ORDER BY sr.source_record_id,sr.processing_version DESC LIMIT %s OFFSET %s""",
+                (dataset_id, f"%{search}%", limit, offset),
+            ).fetchall()
+            records = []
+            for r in rows:
+                schema = r[7] if isinstance(r[7], dict) else {}
+                model_image = schema.get("model_image_path")
+                records.append({"id": r[0], "subject": r[1], "silver_uri": r[2], "version": r[3], "metadata": r[4], "bronze_uri": r[5], "gold_uri": r[6], "gold_image_uri": f"gold://{dataset_id}/{model_image}" if model_image else None, "feature_schema": schema})
+        else:
+            rows = conn.execute(
+                """SELECT g.source_record_id,s.source_subject_id,g.silver_uri,g.gold_uri,g.feature_version,g.feature_schema,g.labels,
+                          (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
+                           WHERE r.dataset_id=g.dataset_id AND r.source_record_id=g.source_record_id
+                           ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri
+                   FROM catalog.gold_artifact g LEFT JOIN catalog.silver_record sr
+                     ON sr.dataset_id=g.dataset_id AND sr.source_record_id=g.source_record_id AND sr.processing_version=g.feature_version
+                   LEFT JOIN catalog.subject s ON s.subject_pk=sr.subject_pk
+                   WHERE g.dataset_id=%s AND g.source_record_id ILIKE %s
+                   ORDER BY g.source_record_id,g.feature_version DESC LIMIT %s OFFSET %s""",
+                (dataset_id, f"%{search}%", limit, offset),
+            ).fetchall()
+            records = []
+            for r in rows:
+                schema = r[5] if isinstance(r[5], dict) else {}
+                model_image = schema.get("model_image_path")
+                records.append({"id": r[0], "subject": r[1], "silver_uri": r[2], "gold_uri": r[3], "version": r[4], "feature_schema": schema, "labels": r[6], "bronze_uri": r[7], "gold_image_uri": f"gold://{dataset_id}/{model_image}" if model_image else None})
+    return {"dataset":{"id":dataset_id,"name":dataset[0],"modality":dataset[1]},"total":count,"records":records}
+
+
+def layer_file_path(layer: str, dataset_id: str, uri: str) -> Path:
+    if layer not in {"silver", "gold"}:
+        raise ValueError("Layer must be silver or gold")
+    parsed = urlsplit(uri)
+    decoded_path = unquote(parsed.path)
+    if parsed.scheme != layer or parsed.netloc != dataset_id or "\\" in decoded_path or not decoded_path.startswith("/") or decoded_path.startswith("//"):
+        raise ValueError("Artifact URI does not match the selected layer and dataset")
+    relative = Path(decoded_path[1:])
+    if relative.is_absolute() or not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+        raise ValueError("Invalid artifact path")
+    with connect(get_settings().catalog_dsn) as conn:
+        table, column = ("silver_record", "silver_uri") if layer == "silver" else ("gold_artifact", "gold_uri")
+        row = conn.execute(f"SELECT 1 FROM catalog.{table} WHERE dataset_id=%s AND {column}=%s LIMIT 1", (dataset_id, uri)).fetchone()
+        if not row and layer == "gold":
+            row = conn.execute("SELECT 1 FROM catalog.gold_artifact WHERE dataset_id=%s AND 'gold://'||dataset_id||'/'||(feature_schema->>'model_image_path')=%s LIMIT 1", (dataset_id, uri)).fetchone()
+    if not row:
+        raise ValueError("Artifact is not registered for this dataset")
+    root = (get_settings().silver_root if layer == "silver" else get_settings().gold_root).resolve()
+    path = (root / dataset_id / relative).resolve(strict=True)
+    if not path.is_relative_to(root / dataset_id) or not path.is_file():
+        raise ValueError("Artifact path is outside its configured layer root")
+    return path
+
+
+def layer_signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
+    with connect(get_settings().catalog_dsn) as conn:
+        row = conn.execute(
+            "SELECT silver_uri,metadata FROM catalog.silver_record WHERE dataset_id=%s AND source_record_id=%s AND status='complete' ORDER BY processing_version DESC LIMIT 1",
+            (dataset_id, record_id),
+        ).fetchone()
+    if not row:
+        raise ValueError("Silver signal artifact not found")
+    path = layer_file_path("silver", dataset_id, row[0])
+    with path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
+        reader = csv.reader(stream)
+        header = next(reader, [])
+        channels = header[1:]
+        samples = []
+        for index, values in enumerate(reader):
+            if index >= 12000:
+                break
+            try:
+                timestamp = float(values[0])
+            except (ValueError, IndexError):
+                continue
+            point = {"t": timestamp}
+            for channel_index, channel in enumerate(channels[:8], start=1):
+                try:
+                    point[channel] = float(values[channel_index]) if values[channel_index] else None
+                except (ValueError, IndexError):
+                    point[channel] = None
+            samples.append(point)
+    stride = max(1, math.ceil(len(samples) / 2000))
+    metadata = row[1] if isinstance(row[1], dict) else {}
+    return {"format":"csv", "sampling_rate":metadata.get("sampling_rate_hz"), "channels":channels[:8], "samples":samples[::stride]}
+
+
 def _catalog_file_path(dataset_id: str, uri: str) -> tuple[Path, str, str]:
     """Resolve a preview only after confirming that the URI belongs to this catalog dataset."""
     with connect(get_settings().catalog_dsn) as conn:
@@ -559,6 +666,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Access-Control-Allow-Origin", self._cors_origin())
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type, Range")
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -582,7 +692,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _cors_origin(self) -> str:
         origin = self.headers.get("Origin", "")
-        return origin if origin in {"http://localhost:3000", "http://127.0.0.1:3000"} else "null"
+        allowed_origins = {
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        }
+        return origin if origin in allowed_origins else "null"
 
     def _send_dicomweb(self, status: int, body: Any) -> None:
         self._send_bytes(status, json.dumps(body, separators=(",", ":")).encode(), "application/dicom+json; charset=utf-8")
@@ -636,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_preview_file(self, path: Path) -> None:
         suffix = path.suffix.lower()
-        content_type = {".png": "image/png", ".wav": "audio/wav", ".hea": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8"}.get(suffix)
+        content_type = {".png": "image/png", ".wav": "audio/wav", ".flac": "audio/flac", ".hea": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8"}.get(suffix)
         if not content_type:
             self._send(415, {"error": "Dashboard preview supports PNG, WAV, CSV, TXT and WFDB header files."})
             return
@@ -727,6 +844,35 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, {"error": str(exc)})
             except (ValueError, IndexError) as exc:
                 self._send(400, {"error": str(exc)})
+        elif parsed.path.startswith("/api/layers/"):
+            parts = [unquote(part) for part in parsed.path.split("/") if part]
+            try:
+                if len(parts) == 5 and parts[3] == "datasets" and parts[4]:
+                    limit = int(query.get("limit", ["100"])[0])
+                    offset = int(query.get("offset", ["0"])[0])
+                    search = query.get("q", [""])[0][:120]
+                    self._send(200, layer_records(parts[2], parts[4], limit, offset, search))
+                else:
+                    self._send(404, {"error": "Not found"})
+            except (PsycopgError, OSError) as exc:
+                self._send(503, {"error": str(exc)})
+            except (ValueError, IndexError) as exc:
+                self._send(400, {"error": str(exc)})
+        elif parsed.path == "/api/preview/layer-file":
+            try:
+                path = layer_file_path(query.get("layer", [""])[0], query.get("dataset", [""])[0], query.get("uri", [""])[0])
+                self._send_preview_file(path)
+            except (PsycopgError, OSError):
+                self._send(404, {"error": "Layer artifact is unavailable"})
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+        elif parsed.path == "/api/preview/layer-signal":
+            try:
+                self._send(200, layer_signal_preview(query.get("dataset", [""])[0], query.get("record", [""])[0]))
+            except (PsycopgError, OSError) as exc:
+                self._send(503, {"error": str(exc)})
+            except ValueError as exc:
+                self._send(422, {"error": str(exc)})
         elif parsed.path == "/api/preview/file":
             try:
                 dataset_id = query.get("dataset", [""])[0]
@@ -762,7 +908,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", self._cors_origin())
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type, Range")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()

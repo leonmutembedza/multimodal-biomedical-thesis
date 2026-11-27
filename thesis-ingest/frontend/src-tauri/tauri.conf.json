@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Thesis Data Studio",
+  "version": "0.1.0",
+  "identifier": "com.leonmutembedza.thesisdatastudio",
+  "build": {
+    "beforeDevCommand": "npm run dev -- --host 127.0.0.1",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm run build:desktop",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Thesis Data Studio",
+        "transparent": true,
+        "decorations": true,
+        "width": 1440,
+        "height": 960,
+        "minWidth": 390,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "icon": ["icons/icon.png"],
+    "category": "Science",
+    "shortDescription": "Multimodal biomedical data pipeline dashboard",
+    "longDescription": "Desktop dashboard for the thesis ingestion and medallion data pipeline."
+  }
+}

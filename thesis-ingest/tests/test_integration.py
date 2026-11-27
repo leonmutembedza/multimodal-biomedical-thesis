@@ -38,6 +38,11 @@ def catalog(dsn):
         repo = CatalogRepository(conn)
         yield conn, repo, info
         conn.execute("DELETE FROM catalog.ingest_failure WHERE ingest_run_id IN (SELECT ingest_run_id FROM catalog.ingest_run WHERE dataset_id=%s)", (dataset_id,))
+        conn.execute("DELETE FROM catalog.quality_metric WHERE dataset_id=%s", (dataset_id,))
+        conn.execute("DELETE FROM catalog.gold_artifact WHERE dataset_id=%s", (dataset_id,))
+        conn.execute("DELETE FROM catalog.silver_record WHERE dataset_id=%s", (dataset_id,))
+        conn.execute("DELETE FROM catalog.dataset_split WHERE dataset_id=%s", (dataset_id,))
+        conn.execute("DELETE FROM catalog.processing_run WHERE dataset_id=%s", (dataset_id,))
         conn.execute("DELETE FROM catalog.raw_file WHERE record_pk IN (SELECT record_pk FROM catalog.record WHERE dataset_id=%s)", (dataset_id,))
         conn.execute("DELETE FROM catalog.record WHERE dataset_id=%s", (dataset_id,))
         conn.execute("DELETE FROM catalog.subject WHERE dataset_id=%s", (dataset_id,))
@@ -77,3 +82,47 @@ def test_save_batch_replay_json_find_report_and_verify(catalog, tmp_path):
     assert verify(repo, storage, info.dataset_id) == []
     item.files[0].path.write_bytes(b"changed")
     assert verify(repo, storage, info.dataset_id)
+
+
+def test_processing_lineage_quality_metrics_and_version_filter(catalog, tmp_path):
+    conn, repo, info = catalog
+    storage = LocalStorage(tmp_path)
+    item = _record(storage, info, storage.dataset_dir(info.dataset_id))
+    ingest_id = repo.start_run(info)
+    repo.save_batch(ingest_id, info, [item])
+
+    for version in ("v1", "v2"):
+        run_id = repo.start_processing(info.dataset_id, "silver", version)
+        row = {
+            "source_record_id": "record-1",
+            "subject_id": "subject-1",
+            "bronze_uri": f"bronze://{info.dataset_id}/record.dat",
+            "silver_uri": f"silver://{info.dataset_id}/versions/{version}/record.csv",
+            "quality_flags": {"valid": True},
+            "quality_metrics": [{"name": "missing_values", "value": 0, "status": "pass", "details": {}}],
+        }
+        repo.save_silver_manifest(run_id, info.dataset_id, version, [row])
+        repo.finish_processing(run_id, "succeeded", 1, 1)
+
+    candidates = repo.gold_candidates(info.dataset_id, "v2")
+    assert len(candidates) == 1
+    assert candidates[0][0] == "record-1"
+    assert candidates[0][3] == "subject-1"
+    gold_run = repo.start_processing(info.dataset_id, "gold", "v2")
+    repo.save_gold_manifest(gold_run, info.dataset_id, "v2", [{
+        "source_record_id": "record-1",
+        "silver_uri": candidates[0][1],
+        "gold_uri": f"gold://{info.dataset_id}/versions/v2/features.csv",
+        "split": "train",
+        "labels": {"target": 1},
+        "feature_schema": {"kind": "test_features"},
+        "quality_metrics": [{"name": "feature_rows", "value": 3, "status": "pass", "details": {}}],
+    }])
+    repo.finish_processing(gold_run, "succeeded", 1, 1)
+    repo.finish_processing(gold_run, "succeeded", 1, 1)
+    assert repo.gold_candidates(info.dataset_id, "v2") == []
+    quality = conn.execute(
+        "SELECT layer,metric_name,metric_value FROM catalog.quality_metric WHERE dataset_id=%s ORDER BY layer,metric_name",
+        (info.dataset_id,),
+    ).fetchall()
+    assert quality == [("gold", "feature_rows", 3.0), ("silver", "missing_values", 0.0), ("silver", "missing_values", 0.0)]
