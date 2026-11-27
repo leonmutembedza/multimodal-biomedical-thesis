@@ -1,9 +1,5 @@
-import json
 import logging
-import re
-from urllib.parse import urlsplit
 
-import httpx
 import typer
 
 from thesis_ingest.catalog.db import connect
@@ -11,33 +7,71 @@ from thesis_ingest.catalog.migrate import migrate
 from thesis_ingest.catalog.repository import CatalogRepository
 from thesis_ingest.catalog.verify import verify
 from thesis_ingest.config import get_settings
-from thesis_ingest.processing.manifest import merge_jsonl
-from thesis_ingest.processing.modalities import build_gold_record, process_silver_record
-from thesis_ingest.processing.splits import discover_icbhi_splits, subject_split
-from thesis_ingest.sources.base import IngestContext
 from thesis_ingest.sources.registry import make, names
 from thesis_ingest.storage import make_storage
 
 app = typer.Typer()
 db_app = typer.Typer(); app.add_typer(db_app, name="db")
+silver_app = typer.Typer(help="Silver-layer preprocessing")
+app.add_typer(silver_app, name="silver")
 logger = logging.getLogger(__name__)
 
 
-def _catalog_safe_error(error: Exception, settings) -> str:
-    message = repr(error)
-    roots = [settings.bronze_root, settings.silver_root, settings.gold_root]
-    if settings.icbhi_source:
-        roots.append(settings.icbhi_source)
-    for root in roots:
-        absolute_path = str(root.expanduser().resolve())
-        if absolute_path not in {".", "/"}:
-            message = message.replace(absolute_path, "<configured-data-root>")
-        if not root.is_absolute():
-            relative_path = root.as_posix().rstrip("/")
-            if relative_path:
-                message = message.replace(f"{relative_path}/", "<configured-data-root>/")
-                message = message.replace(f"{relative_path}\\", "<configured-data-root>/")
+def _catalog_safe_error(error: Exception, settings=None) -> str:
+    """Remove configured storage roots before an exception is written to the catalog."""
+    settings = settings or get_settings()
+    message = str(error)
+    for attribute in ("bronze_root", "silver_root", "gold_root"):
+        root = getattr(settings, attribute, None)
+        if root is None:
+            continue
+        path = str(root)
+        if path:
+            message = message.replace(path, "<configured-data-root>")
+            try:
+                message = message.replace(str(root.resolve()), "<configured-data-root>")
+            except OSError:
+                pass
     return message
+
+
+@silver_app.command("list")
+def silver_list():
+    """List datasets supported by the Silver adapter registry."""
+    from thesis_ingest.silver.service import dataset_registry
+
+    for item in dataset_registry():
+        typer.echo(f"{item['dataset_id']}\t{item['modality']}\t{item['display_name']}")
+
+
+@silver_app.command("run")
+def silver_run(
+    dataset: str = typer.Option(..., "--dataset"),
+    mode: str = typer.Option("local", "--mode", help="Execution mode: local or spark"),
+    workers: int | None = typer.Option(None, "--workers"),
+    limit: int | None = typer.Option(None, "--limit"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    version: str = typer.Option("v2", "--version"),
+    spark_master: str | None = typer.Option(None, "--spark-master"),
+    spark_driver_host: str = typer.Option("", "--spark-driver-host"),
+):
+    """Preprocess Bronze data and quality-gate Silver outputs."""
+    from dataclasses import asdict
+
+    from thesis_ingest.silver.service import run_silver_pipeline
+
+    try:
+        result = run_silver_pipeline(dataset, mode, version, workers, limit, dry_run,
+                                     spark_master, spark_driver_host)
+    except Exception as exc:
+        logger.exception("Silver pipeline failed for %s", dataset)
+        typer.echo(f"Silver pipeline failed for {dataset}: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    payload = result if isinstance(result, dict) else asdict(result)
+    for key, value in payload.items():
+        typer.echo(f"{key}: {value}")
+    if not payload.get("promoted", True):
+        raise typer.Exit(1)
 
 
 def _format_bytes(value) -> str:
@@ -102,126 +136,27 @@ def report():
     typer.echo(_report_table(rows) if rows else "No datasets found.")
 
 @app.command("process-silver")
-def process_silver(dataset: str, version: str = "v2", limit: int | None = None):
+def process_silver(
+    dataset: str, version: str = "v2", limit: int | None = None,
+    executor: str = typer.Option("local", "--executor"),
+    spark_master: str = typer.Option("local[*]", "--spark-master"),
+    spark_driver_host: str = typer.Option("", "--spark-driver-host"),
+):
     """Normalize bronze records into modality-specific Silver artifacts."""
-    settings = get_settings()
-    if not dataset.replace("_", "").isalnum() or dataset.startswith("_"):
-        raise typer.BadParameter("dataset must be a registered dataset identifier")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", version):
-        raise typer.BadParameter("version must be a 1–64 character path-safe identifier")
-    output = settings.silver_root / dataset / f"records-{version}.jsonl"
-    storage = make_storage(settings)
-    with connect(settings.catalog_dsn) as conn:
-        repo = CatalogRepository(conn)
-        modality = repo.dataset_modality(dataset)
-        candidates = [row for row in repo.processing_candidates(dataset, version) if row[4] is None]
-        source_splits = discover_icbhi_splits(settings.bronze_root / dataset) if dataset == "icbhi" else {}
-        if dataset == "icbhi" and not source_splits:
-            logger.warning("ICBHI source split manifest not recognized under %s; Gold will use deterministic subject-level splits", settings.bronze_root / dataset)
-        if limit is not None:
-            candidates = candidates[:max(0, limit)]
-        run_id = repo.start_processing(dataset, "silver", version)
-        rows, failures = [], []
-        split_fallbacks = 0
-        try:
-            for record_id, subject_id, attrs, bronze_uri, _ in candidates:
-                try:
-                    bronze_files = repo.processing_files(dataset, record_id)
-                    files = [(role, storage.path(uri)) for role, uri in bronze_files]
-                    result = process_silver_record(dataset, record_id, modality, files, settings.silver_root, version)
-                    record_attrs = dict(attrs or {})
-                    source_split = source_splits.get(record_id) if dataset == "icbhi" else None
-                    if dataset == "circor":
-                        for _, uri in bronze_files:
-                            parts = [part.lower() for part in urlsplit(uri).path.split("/") if part]
-                            if "training" in parts:
-                                source_split = "train"
-                                break
-                            if "testing" in parts:
-                                source_split = "test"
-                                break
-                    if source_split:
-                        record_attrs["source_split"] = source_split
-                    elif dataset in {"icbhi", "circor"}:
-                        split_fallbacks += 1
-                    item = {
-                        "dataset_id": dataset,
-                        "source_record_id": record_id,
-                        "subject_id": subject_id,
-                        "bronze_uri": bronze_uri,
-                        "modality": modality,
-                        "modality_attrs": record_attrs,
-                        "processing_version": version,
-                        **result,
-                    }
-                    rows.append(item)
-                except Exception as exc:
-                    logger.exception("Silver processing failed for %s/%s", dataset, record_id)
-                    failures.append({"record_id": record_id, "error": _catalog_safe_error(exc, settings)})
-            merge_jsonl(output, rows)
-            repo.save_silver_manifest(run_id, dataset, version, rows)
-            status = "succeeded" if not failures else "partial" if rows else "failed"
-            if split_fallbacks:
-                logger.warning("%s/%s records have no source-provided split; Gold will use subject-level hash splits", dataset, split_fallbacks)
-            notes = None if not failures else json.dumps({"record_failures": failures[:50], "truncated": max(0, len(failures) - 50)})
-            repo.finish_processing(run_id, status, len(candidates), len(rows), len(failures), notes)
-        except Exception as exc:
-            repo.finish_processing(run_id, "failed", len(candidates), len(rows), len(failures) + 1, _catalog_safe_error(exc, settings))
-            raise
-    typer.echo(f"silver: {dataset}, modality={modality}, {len(rows)}/{len(candidates)} records, {len(failures)} failed, {output}")
-    if failures:
-        raise typer.Exit(1)
+    from thesis_ingest.services.processing import process_silver as run_stage
+    run_stage(dataset, version, limit, executor, spark_master, spark_driver_host)
 
 
 @app.command("process-gold")
-def process_gold(dataset: str, version: str = "v2", limit: int | None = None):
+def process_gold(
+    dataset: str, version: str = "v2", limit: int | None = None,
+    executor: str = typer.Option("local", "--executor"),
+    spark_master: str = typer.Option("local[*]", "--spark-master"),
+    spark_driver_host: str = typer.Option("", "--spark-driver-host"),
+):
     """Create subject-split ML features from completed Silver records."""
-    settings = get_settings()
-    if not dataset.replace("_", "").isalnum() or dataset.startswith("_"):
-        raise typer.BadParameter("dataset must be a registered dataset identifier")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", version):
-        raise typer.BadParameter("version must be a 1–64 character path-safe identifier")
-    output = settings.gold_root / dataset / f"records-{version}.jsonl"
-    with connect(settings.catalog_dsn) as conn:
-        repo = CatalogRepository(conn)
-        modality = repo.dataset_modality(dataset)
-        candidates = repo.gold_candidates(dataset, version)
-        if limit is not None:
-            candidates = candidates[:max(0, limit)]
-        run_id = repo.start_processing(dataset, "gold", version)
-        rows, failures = [], []
-        try:
-            for record_id, silver_uri, silver_metadata, subject_id in candidates:
-                try:
-                    metadata = silver_metadata if isinstance(silver_metadata, dict) else {}
-                    attrs = metadata.get("modality_attrs", {})
-                    if not isinstance(attrs, dict):
-                        attrs = {}
-                    result = build_gold_record(
-                        dataset, record_id, modality, settings.silver_root, settings.gold_root,
-                        metadata, attrs, subject_id, version,
-                    )
-                    result.update({
-                        "dataset_id": dataset,
-                        "source_record_id": record_id,
-                        "silver_uri": silver_uri,
-                        "split": metadata.get("modality_attrs", {}).get("source_split") or subject_split(subject_id, version),
-                    })
-                    rows.append(result)
-                except Exception as exc:
-                    logger.exception("Gold processing failed for %s/%s", dataset, record_id)
-                    failures.append({"record_id": record_id, "error": _catalog_safe_error(exc, settings)})
-            merge_jsonl(output, rows)
-            repo.save_gold_manifest(run_id, dataset, version, rows)
-            status = "succeeded" if not failures else "partial" if rows else "failed"
-            notes = None if not failures else json.dumps({"record_failures": failures[:50], "truncated": max(0, len(failures) - 50)})
-            repo.finish_processing(run_id, status, len(candidates), len(rows), len(failures), notes)
-        except Exception as exc:
-            repo.finish_processing(run_id, "failed", len(candidates), len(rows), len(failures) + 1, _catalog_safe_error(exc, settings))
-            raise
-    typer.echo(f"gold: {dataset}, modality={modality}, {len(rows)}/{len(candidates)} records, {len(failures)} failed, {output}")
-    if failures:
-        raise typer.Exit(1)
+    from thesis_ingest.services.processing import process_gold as run_stage
+    run_stage(dataset, version, limit, executor, spark_master, spark_driver_host)
 
 @app.command("processing-report")
 def processing_report(dataset: str | None = None):
@@ -242,20 +177,21 @@ def find(dataset: str | None = None, modality: str | None = None, role: str | No
 
 @app.command("run")
 def run(sources: list[str], limit: int | None = None, workers: int | None = None):
-    settings = get_settings(); selected = names() if "all" in sources else sources
+    from thesis_ingest.services.ingestion import ingest_source
+
+    selected = names() if "all" in sources else sources
     failed = False
-    with httpx.Client(follow_redirects=True, timeout=settings.http_timeout_s, headers={"User-Agent": "thesis-ingest/0.1"}) as client:
-        for name in selected:
-            try:
-                source = make(name); typer.echo(f"running {name}")
-                with connect(settings.catalog_dsn) as conn:
-                    from thesis_ingest.core.pipeline import run_ingest
-                    summary = run_ingest(source, IngestContext(settings, client, make_storage(settings)), CatalogRepository(conn), limit, workers)
-                    typer.echo(f"{name}: {summary.status}, {summary.ingested}/{summary.expected} files, {summary.failed} failed records")
-                    failed = failed or summary.status != "succeeded"
-            except Exception as exc:  # noqa: BLE001 - run all must continue to the next source
-                failed = True; typer.echo(f"{name}: failed: {exc}", err=True)
-    if failed: raise typer.Exit(1)
+    for name in selected:
+        try:
+            typer.echo(f"running {name}")
+            summary = ingest_source(name, limit, workers)
+            typer.echo(f"{name}: {summary['status']}, {summary['ingested']}/{summary['expected']} files, {summary['failed']} failed records")
+            failed = failed or summary["status"] != "succeeded"
+        except Exception as exc:  # noqa: BLE001 - run all must continue to the next source
+            failed = True
+            typer.echo(f"{name}: failed: {exc}", err=True)
+    if failed:
+        raise typer.Exit(1)
 
 def main():
     logging.basicConfig(level=logging.INFO)

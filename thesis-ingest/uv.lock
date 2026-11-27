@@ -1784,6 +1784,15 @@ wheels = [
 ]
 
 [[package]]
+name = "py4j"
+version = "0.10.9.9"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/38/31/0b210511177070c8d5d3059556194352e5753602fa64b85b7ab81ec1a009/py4j-0.10.9.9.tar.gz", hash = "sha256:f694cad19efa5bd1dee4f3e5270eb406613c974394035e5bfc4ec1aba870b879", size = 761089, upload-time = "2025-01-15T03:53:18.624Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/db/ea0203e495be491c85af87b66e37acfd3bf756fd985f87e46fc5e3bf022c/py4j-0.10.9.9-py2.py3-none-any.whl", hash = "sha256:c7c26e4158defb37b0bb124933163641a2ff6e3a3913f7811b0ddbe07ed61533", size = 203008, upload-time = "2025-01-15T03:53:15.648Z" },
+]
+
+[[package]]
 name = "pyasn1"
 version = "0.6.5"
 source = { registry = "https://pypi.org/simple" }
@@ -1978,6 +1987,15 @@ sdist = { url = "https://files.pythonhosted.org/packages/e4/11/b213bebff18258436
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/bb/d215ee7c73b61497b28a5503f9f53523f294fcc936762b7caf90e0c1c2b5/pyparsing-3.3.3-py3-none-any.whl", hash = "sha256:ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4", size = 126420, upload-time = "2026-09-20T20:59:04.025Z" },
 ]
+
+[[package]]
+name = "pyspark"
+version = "3.5.10"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "py4j" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ee/b3/fa1d39278276c100ce77856abd1b55f9f2d5f6d763bf712acb4d5db9236a/pyspark-3.5.10.tar.gz", hash = "sha256:a1c89c22bd4ed5954441aa4bfc83227ba6a483a4b216785ee90d02e2a2b57017", size = 317942231, upload-time = "2026-11-22T22:10:43.698Z" }
 
 [[package]]
 name = "pytest"
@@ -2265,14 +2283,14 @@ wheels = [
 ]
 
 [[package]]
-name = "thesis-ingest"
+name = "multimodal-biomedical-pipeline"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "numpy" },
-    { name = "psycopg", extra = ["binary"] },
     { name = "pillow" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "pydicom" },
     { name = "pyyaml" },
@@ -2286,6 +2304,9 @@ dependencies = [
 gcs = [
     { name = "google-cloud-storage" },
 ]
+spark = [
+    { name = "pyspark" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -2298,17 +2319,18 @@ requires-dist = [
     { name = "google-cloud-storage", marker = "extra == 'gcs'", specifier = ">=3.17.2" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "numpy", specifier = ">=2.0.0" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pillow", specifier = ">=10.0.0" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pydantic-settings", specifier = ">=2.16.3" },
     { name = "pydicom", specifier = ">=3.0.2" },
+    { name = "pyspark", marker = "extra == 'spark'", specifier = ">=3.5.7,<4" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "soundfile", specifier = ">=0.14.0" },
     { name = "tenacity", specifier = ">=9.2.1" },
     { name = "typer", specifier = ">=0.29.2" },
     { name = "wfdb", specifier = ">=5.3.0" },
 ]
-provides-extras = ["gcs"]
+provides-extras = ["gcs", "spark"]
 
 [package.metadata.requires-dev]
 dev = [

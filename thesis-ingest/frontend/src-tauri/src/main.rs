@@ -33,17 +33,18 @@ fn detect_appearance_capabilities(
 ) -> AppearanceCapabilities {
     let session = session_type.unwrap_or("unknown").to_ascii_lowercase();
     let desktop = desktop.unwrap_or("unknown").to_string();
-    let (transparent, compositor) = match session.as_str() {
-        "wayland" => (true, Some("Wayland compositor".to_string())),
-        "x11" if x11_compositor(display) => (true, Some("X11 compositor".to_string())),
-        "x11" => (false, None),
-        _ => (false, None),
+    let compositor = match session.as_str() {
+        "wayland" => Some("Wayland compositor".to_string()),
+        "x11" if x11_compositor(display) => Some("X11 compositor".to_string()),
+        _ => None,
     };
     AppearanceCapabilities {
         session_type: session,
         desktop,
         compositor,
-        window_transparency: transparent,
+        // The product keeps the desktop window opaque. Frost is rendered only
+        // inside the WebView so desktop wallpaper never shows through.
+        window_transparency: false,
         // CSS backdrop-filter blurs only inside the WebView. No supported
         // compositor blur protocol is bound to this GTK window yet.
         blur_behind_window: false,
@@ -72,7 +73,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![appearance_capabilities])
         .run(tauri::generate_context!())
-        .expect("failed to run Thesis Data Studio");
+        .expect("failed to run Multimodal Biomedical Pipeline");
 }
 
 #[cfg(test)]
@@ -80,9 +81,9 @@ mod tests {
     use super::detect_appearance_capabilities;
 
     #[test]
-    fn wayland_enables_translucent_window_but_not_compositor_blur() {
+    fn wayland_keeps_window_opaque_and_does_not_enable_compositor_blur() {
         let caps = detect_appearance_capabilities(Some("wayland"), Some("GNOME"), None);
-        assert!(caps.window_transparency);
+        assert!(!caps.window_transparency);
         assert!(!caps.blur_behind_window);
     }
 

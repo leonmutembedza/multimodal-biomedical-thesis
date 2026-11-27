@@ -1,6 +1,10 @@
 .git
 .venv
 bronze
+silver
+!src/thesis_ingest/silver/
+!src/thesis_ingest/silver/**
+gold
 graphify-out
 .pytest_cache
 .ruff_cache
@@ -11,3 +15,7 @@ __pycache__
 ca.pem
 tests
 notebooks
+frontend/node_modules
+frontend/dist
+frontend/src-tauri/target
+airflow-backup.sql

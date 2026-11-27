@@ -1,0 +1,15 @@
+processing:
+  low_hz: 0.5
+  high_hz: 8.0
+  min_segment_s: 1.0
+run:
+  max_error_rate: 0.05
+rules:
+  - {id: record_transform, dimension: validity, severity: error}
+  - {id: sampling_rate_positive, dimension: validity, severity: error}
+  - {id: no_missing_samples, dimension: completeness, severity: warn}
+  - {id: not_flatline, dimension: validity, severity: error}
+  - {id: not_saturated, dimension: validity, severity: warn, threshold: 0.05}
+  - {id: sqi_minimum, dimension: accuracy, severity: warn, threshold: 0.2}
+  - {id: plausible_heart_rate, dimension: validity, severity: warn}
+  - {id: breath_annotations_present, dimension: completeness, severity: warn}

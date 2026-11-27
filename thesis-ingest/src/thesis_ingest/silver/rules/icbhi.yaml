@@ -1,0 +1,15 @@
+processing:
+  target_fs: 4000
+  low_hz: 50.0
+  high_hz: 1800.0
+run:
+  max_error_rate: 0.05
+rules:
+  - {id: record_transform, dimension: validity, severity: error}
+  - {id: no_missing_samples, dimension: completeness, severity: warn}
+  - {id: sampling_rate_positive, dimension: validity, severity: error}
+  - {id: audio_nonempty, dimension: completeness, severity: error}
+  - {id: audio_not_clipped, dimension: validity, severity: warn}
+  - {id: annotation_present, dimension: completeness, severity: error}
+  - {id: annotation_within_duration, dimension: consistency, severity: error}
+  - {id: diagnosis_present, dimension: completeness, severity: warn}

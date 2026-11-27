@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Thesis Data Studio",
+  "productName": "Multimodal Biomedical Pipeline",
   "version": "0.1.0",
   "identifier": "com.leonmutembedza.thesisdatastudio",
   "build": {
@@ -13,8 +13,8 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Thesis Data Studio",
-        "transparent": true,
+        "title": "Multimodal Biomedical Pipeline",
+        "transparent": false,
         "decorations": true,
         "width": 1440,
         "height": 960,

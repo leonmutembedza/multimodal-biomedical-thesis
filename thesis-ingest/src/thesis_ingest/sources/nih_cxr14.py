@@ -1,4 +1,5 @@
 import csv
+import logging
 import tarfile
 from pathlib import Path
 
@@ -23,6 +24,12 @@ ARCHIVES = {
     11: ("hhq8fkdgvcari67vfhs7ppg2w6ni4jze.gz", "499aefc67207a5a97692424cf5dbeed5"),
     12: ("ioq wiy20ihqwyr8pf4c24eazhh281pbu.gz".replace(" ", ""), "dc9fda1757c2de0032b63347a7d2895c"),
 }
+logger = logging.getLogger(__name__)
+NIH_FINDINGS = (
+    "Atelectasis", "Cardiomegaly", "Effusion", "Infiltration", "Mass", "Nodule",
+    "Pneumonia", "Pneumothorax", "Consolidation", "Edema", "Emphysema", "Fibrosis",
+    "Pleural_Thickening", "Hernia", "No Finding",
+)
 
 
 class NIHCXR14Source(Source):
@@ -50,11 +57,52 @@ class NIHCXR14Source(Source):
             marker.write_text(str(count), encoding="utf-8")
             if not ctx.settings.nih_keep_archives: archive.unlink(missing_ok=True)
         self.root = root; self.labels = {r.get("Image Index", ""): r for r in csv.DictReader(meta.open(encoding="utf-8-sig", newline=""))}
+        self.splits = {}
+        self.bounding_boxes = {}
+        entries = sorted(path for path in root.iterdir() if path.is_file())
+        split_files = [path for path in entries if "train_val_list" in path.name.lower() or path.name.lower() == "test_list.txt"]
+        for path in split_files:
+            label = "test" if "test" in path.name.lower() else "train_val"
+            self.splits.update({Path(line.strip()).name: label for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines() if line.strip()})
+        bbox_files = [path for path in entries if "bbox" in path.name.lower() and path.suffix.lower() == ".csv"]
+        for path in bbox_files:
+            with path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
+                for row in csv.DictReader(stream):
+                    name = row.get("Image Index") or row.get("image") or row.get("image_index")
+                    if name:
+                        self.bounding_boxes.setdefault(name, []).append(row)
+        if not split_files:
+            logger.warning("NIH source listing contains no official train_val_list/test_list files; Silver split remains null")
+        if not bbox_files:
+            logger.info("NIH source listing contains no bounding-box CSV; no box annotations will be emitted")
 
     def plan(self, ctx):
-        yield RecordPlan("_metadata", None, [FilePlan("Data_Entry_2017_v2020.csv", None, role="label")], "csv", modality="image")
+        metadata = [FilePlan("Data_Entry_2017_v2020.csv", None, role="label")]
+        for path in sorted(self.root.iterdir()):
+            if path.is_file() and path.name != "Data_Entry_2017_v2020.csv" and (
+                "train_val_list" in path.name.lower() or "test_list" in path.name.lower()
+                or "bbox" in path.name.lower()
+            ):
+                metadata.append(FilePlan(path.relative_to(self.root).as_posix(), None, role="metadata"))
+        yield RecordPlan("_metadata", None, metadata, "csv", modality="image")
         for image in sorted((self.root / "images").glob("*.png")):
-            row = self.labels.get(image.name, {}); attrs = {"finding_labels": row.get("Finding Labels", "").split("|") if row else [], "no_label_row": not bool(row), "view_position": row.get("View Position")}
+            row = self.labels.get(image.name, {})
+            findings = row.get("Finding Labels", "").split("|") if row else []
+            attrs = {
+                "finding_labels": findings,
+                "finding_multihot": [label in findings for label in NIH_FINDINGS],
+                "no_label_row": not bool(row),
+                "view_position": row.get("View Position"),
+                "follow_up": row.get("Follow-up #"),
+                "patient_age": row.get("Patient Age"),
+                "patient_gender": row.get("Patient Gender"),
+                "original_width": row.get("OriginalImage[Width"),
+                "original_height": row.get("Height]"),
+                "pixel_spacing_x": row.get("OriginalImagePixelSpacing[x"),
+                "pixel_spacing_y": row.get("y]"),
+                "split": self.splits.get(image.name),
+                "bounding_boxes": self.bounding_boxes.get(image.name, []),
+            }
             yield RecordPlan(image.stem, row.get("Patient ID"), [FilePlan(f"images/{image.name}", None, role="image")], "png", attrs, "image")
 
     def enrich(self, plan, paths):

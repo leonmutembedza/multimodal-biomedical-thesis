@@ -1,0 +1,11 @@
+processing: {}
+run:
+  max_error_rate: 0.05
+rules:
+  - {id: record_transform, dimension: validity, severity: error}
+  - {id: image_decodes, dimension: validity, severity: error}
+  - {id: image_nonblank, dimension: validity, severity: warn}
+  - {id: patient_age_range, dimension: validity, severity: warn, min: 0, max: 120}
+  - {id: patient_sex_valid, dimension: validity, severity: warn}
+  - {id: view_position_valid, dimension: validity, severity: warn}
+  - {id: unique_image_content, dimension: uniqueness, severity: warn}

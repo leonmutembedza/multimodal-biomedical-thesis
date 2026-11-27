@@ -1,6 +1,6 @@
-# thesis-ingest
+# Multimodal Biomedical Pipeline
 
-Immutable local bronze ingestion for open multimodal biomedical datasets and a PostgreSQL metadata catalog.
+Local-first ingestion and Bronze, Silver, and Gold processing for open multimodal biomedical datasets, with a PostgreSQL metadata catalog.
 
 ## Run the dashboard locally
 
@@ -9,7 +9,7 @@ The dashboard uses React, TypeScript and Vite for the frontend, with a small Pyt
 ```bash
 # Terminal 1: Python API
 uv sync
-uv run thesis-dashboard-api
+uv run multimodal-pipeline-api
 
 # Terminal 2: frontend
 cd frontend
@@ -59,8 +59,8 @@ If Cargo reports that `javascriptcoregtk-4.1` is missing, install `libwebkit2gtk
 ```powershell
 uv sync
 Copy-Item .env.example .env
-uv run thesis-ingest db migrate
-uv run thesis-ingest db ping
+uv run multimodal-biomedical-pipeline db migrate
+uv run multimodal-biomedical-pipeline db ping
 ```
 
 Set `CATALOG_DSN` to the Aiven service URI and `BRONZE_ROOT` to the host bronze directory. The catalog stores logical `bronze://dataset/relative/path` URIs, never absolute paths.
@@ -68,47 +68,46 @@ Set `CATALOG_DSN` to the Aiven service URI and `BRONZE_ROOT` to the host bronze 
 ## Commands
 
 ```powershell
-uv run thesis-ingest list
-uv run thesis-ingest run bidmc --limit 2
-uv run thesis-ingest verify bidmc
-uv run thesis-ingest find --dataset bidmc --role waveform --resolve
-uv run thesis-ingest report
+uv run multimodal-biomedical-pipeline list
+uv run multimodal-biomedical-pipeline run bidmc --limit 2
+uv run multimodal-biomedical-pipeline verify bidmc
+uv run multimodal-biomedical-pipeline find --dataset bidmc --role waveform --resolve
+uv run multimodal-biomedical-pipeline report
 ```
 
-## Silver and Gold processing
+The former `thesis-ingest` and `thesis-dashboard-api` commands remain compatibility aliases while local environments migrate.
 
-Run the catalog migrations first. They create the processing lineage, quality metrics, and model-readiness views used by the dashboard. The modality-aware processors use `v2` by default so records produced by the earlier BIDMC-only/manifest-only `v1` commands are processed into the new versioned layout:
+## Silver preprocessing
+
+Silver has a dedicated dataset adapter registry and a shared local/Spark service. Both modes call the same pure modality transforms, run YAML-configured DQ checks, keep rejected rows in quarantine, and stage Parquet outputs before applying the run error-rate gate. Every accepted entity carries Bronze file ID and checksum, deterministic entity ID, processing version, parameter hash, run ID, and processing timestamp. Run/DQ/quarantine lineage is stored in PostgreSQL by migration `005_silver_framework.sql`.
+
+Install the project and migrate the catalog before the first run:
 
 ```bash
-uv run thesis-ingest db migrate
+uv sync
+uv run multimodal-biomedical-pipeline db migrate
+uv run multimodal-biomedical-pipeline silver list
 ```
 
-Silver processing makes one modality-aware, reproducible artifact set per real Bronze record. Gold processing produces window-level features or image inputs, keeps labels linked to their source record, and splits records by subject so a patient's records cannot cross train/validation/test partitions.
-
-| Modality and datasets | Silver artifacts | Gold artifacts |
-| --- | --- | --- |
-| PPG: BIDMC, BUT PPG, VitalDB | Canonical timestamped CSV. VitalDB gzip is streamed. Separate PPG, ECG, and ACC signals remain separate at their native sampling rates when supplied. Quality flags cover sample count, rate, duration, missing values, and validity. | Non-overlapping 10-second CSV windows with per-channel mean, standard deviation, RMS, range, zero-crossing rate, peak count/rate, and dominant pulse-band rate. BUT PPG quality and reference-HR labels are retained. |
-| Audio: CirCor and ICBHI | PCM FLAC for integer 8/16/24-bit sources, or source-precision WAV for 32-bit/float formats, at the original sampling rate; normalized cycle annotations are stored when available. Quality checks cover duration, sample rate, non-finite/clipped samples, RMS, and annotation count. | Non-overlapping 5-second CSV windows with RMS, peak, zero-crossing rate, spectral centroid, and four spectral-band energy ratios. Cycle labels, ICBHI crackle/wheeze labels, ICBHI diagnosis, and CirCor murmur labels remain available. |
-| Images: NIH ChestX-ray14 | Verified, metadata-free PNG preserving source dimensions and pixel mode; image quality checks include dimensions and pixel variation. | 224×224 grayscale uint8 model input and one-row CSV with normalized pixel summary and 16-bin intensity histogram. Scale image bytes by 1/255 in the model loader. NIH finding labels are retained. |
-
-Artifacts are versioned below `SILVER_ROOT/<dataset>/versions/<version>/records/` and `GOLD_ROOT/<dataset>/versions/<version>/records/`; JSONL manifests are written at each layer root. Catalog rows in `silver_record`, `gold_artifact`, and `quality_metric` link the outputs to Bronze records and processing runs. A new processing version writes to a separate path and preserves earlier outputs.
+Run Silver from the CLI (the UI submits the same request to the Silver Airflow DAG):
 
 ```bash
-# One dataset at a time
-uv run thesis-ingest process-silver bidmc
-uv run thesis-ingest process-gold bidmc
-uv run thesis-ingest processing-report bidmc
-
-# Other ingested datasets use the same commands
-uv run thesis-ingest process-silver butppg
-uv run thesis-ingest process-gold butppg
+uv run multimodal-biomedical-pipeline silver run --dataset bidmc --mode local --workers 4 --limit 2 --dry-run
+uv run multimodal-biomedical-pipeline silver run --dataset bidmc --mode local --workers 4
+uv run multimodal-biomedical-pipeline silver run --dataset nih_cxr14 --mode local
 ```
 
-The Airflow DAG runs ingestion, Silver, and Gold in dependency order. The processing commands can also run directly after ingestion. `--limit N` is useful for a small trial. A record-level error is logged and retained in the processing run notes; successfully processed records are kept, the run is marked `partial` (or `failed` if none succeeded), and the command returns exit code 1. Re-running the same version is idempotent and keeps the complete JSONL manifest; Gold only consumes Silver rows for the same processing version.
+Use `--mode spark --spark-master spark://host:7077` to select a configured Spark cluster. Spark is an explicit choice and fails with a configuration error instead of falling back. Remote workers must see matching Bronze and Silver roots; set `BRONZE_SPARK_ROOT` and `SILVER_SPARK_ROOT` to paths mounted on every worker. For local Spark, use `--spark-master 'local[*]'`. Install `uv sync --extra spark` on the Airflow driver and Spark workers.
 
-CirCor split is inferred from source paths containing `training` or `testing`. ICBHI split lists are discovered from local filenames containing `train`, `test`, or `split`, and their contents are parsed tolerantly. If no source split can be recognized, the command logs a warning and uses a deterministic 70/15/15 subject-level split. Other datasets use the deterministic subject-level split directly. Reuse the same processing version when comparing runs; use a new `--version` when deliberately changing feature or split definitions.
+Configuration is read from `.env` or environment variables: `SILVER_ROOT`, `SILVER_WORKERS`, `SILVER_TARGET_PPG_FS` (empty preserves source rates), `SILVER_TARGET_AUDIO_FS` (4000 Hz), `SILVER_MIN_SEGMENT_S`, `SILVER_MAX_ERROR_RATE`, `EXECUTION_MODE`, `SPARK_MASTER`, `SPARK_EXECUTORS`, `SPARK_PARTITIONS`, `BRONZE_SPARK_ROOT`, and `SILVER_SPARK_ROOT`. Dataset-specific filters and DQ dimensions/severity/thresholds live in `src/thesis_ingest/silver/rules/*.yaml`.
 
-ICBHI requires a manual download because its portal requires login. Set `ICBHI_SOURCE` to the downloaded zip or extracted directory. NIH ChestX-ray14 uses the official Box metadata/archive links; do not use the requester-pays GCS bucket.
+The six adapters normalize PPG (BIDMC, BUT PPG, VitalDB), heart-sound/respiratory audio (CirCor, ICBHI), and NIH PNG images. PPG selects the PPG channel, splits non-finite gaps, filters below Nyquist and computes pulse quality/heart-rate checks. Audio is downmixed, DC-corrected, filtered, resampled and peak-normalized; ICBHI respiratory cycles and CirCor segmentations are retained. NIH images are converted to 8-bit grayscale files while metadata, labels, optional split lists and bounding boxes are stored separately.
+
+Run records are visible in `catalog.silver_processing_runs`, `catalog.silver_entities`, `catalog.dq_results`, and `catalog.quarantine`. Local outputs are versioned as `SILVER_ROOT/<dataset>/tables/versions/<version>/runs/<run_id>/`; `manifest.json` lists promoted Parquet partitions. The Silver catalog browser reads those entities and previews normalized signals/images.
+
+The API and dashboard endpoints are `GET /api/silver/datasets` and `POST /api/silver/runs` with `{ "dataset_id": "bidmc", "execution_mode": "local" }`; the API triggers Airflow DAG `thesis_silver`. The DAG has source selection, Bronze discovery, modality-specific transform/DQ/quality-gate/promotion, and reconciliation tasks.
+
+Gold currently remains on the existing `process-gold` implementation and its existing catalog tables; adapting Gold to consume the new `silver_entities` Parquet contract is a follow-up.
 
 Airflow is intended for local Docker Desktop with WSL2. Share the Windows `D:` drive, keep LF line endings, and run `docker compose -f docker-compose.airflow.yml up`.
 

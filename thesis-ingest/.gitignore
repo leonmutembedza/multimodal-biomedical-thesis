@@ -17,4 +17,8 @@ frontend/src-tauri/target/
 .vite/
 gold/
 silver/
+!src/thesis_ingest/silver/
+!src/thesis_ingest/silver/**
+src/thesis_ingest/silver/**/__pycache__/
+src/thesis_ingest/silver/**/*.pyc
 airflow-backup.sql

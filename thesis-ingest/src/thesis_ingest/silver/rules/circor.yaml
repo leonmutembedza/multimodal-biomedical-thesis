@@ -1,0 +1,17 @@
+processing:
+  target_fs: 4000
+  low_hz: 25.0
+  high_hz: 400.0
+run:
+  max_error_rate: 0.05
+rules:
+  - {id: sampling_rate_positive, dimension: validity, severity: error}
+  - {id: no_missing_samples, dimension: completeness, severity: warn}
+  - {id: record_transform, dimension: validity, severity: error}
+  - {id: audio_nonempty, dimension: completeness, severity: error}
+  - {id: audio_not_clipped, dimension: validity, severity: warn}
+  - {id: segmentation_order, dimension: consistency, severity: warn}
+  - {id: header_matches_audio, dimension: consistency, severity: warn}
+  - {id: segmentation_cycle_order, dimension: consistency, severity: warn}
+  - {id: segmentation_present, dimension: completeness, severity: error}
+  - {id: patient_attributes_present, dimension: completeness, severity: warn}

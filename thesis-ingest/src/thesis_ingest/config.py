@@ -10,6 +10,17 @@ class Settings(BaseSettings):
     bronze_backend: str = "local"
     bronze_root: Path = Path("bronze")
     silver_root: Path = Path("silver")
+    silver_spark_root: str = ""
+    bronze_spark_root: str = ""
+    execution_mode: str = "local"
+    spark_master: str = "local[*]"
+    spark_executors: int = 2
+    spark_partitions: int = 8
+    silver_workers: int = 4
+    silver_target_ppg_fs: float | None = None
+    silver_target_audio_fs: float = 4000.0
+    silver_min_segment_s: float = 1.0
+    silver_max_error_rate: float = 0.05
     gold_root: Path = Path("gold")
     http_timeout_s: float = 60.0
     download_workers: int = 6

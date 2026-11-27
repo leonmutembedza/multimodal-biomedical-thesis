@@ -33,13 +33,13 @@ services:
       AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in .env}
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
-      PYTHONPATH: /opt/thesis-ingest/src
+      PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
     volumes:
       - ./dags:/opt/airflow/dags
-      - .:/opt/thesis-ingest
+      - .:/opt/multimodal-biomedical-pipeline
       - ./bronze:/data/bronze
       - ./silver:/data/silver
       - ./gold:/data/gold
@@ -64,18 +64,23 @@ services:
       AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in .env}
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
-      PYTHONPATH: /opt/thesis-ingest/src
+      PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
     volumes:
       - ./dags:/opt/airflow/dags
-      - .:/opt/thesis-ingest
+      - .:/opt/multimodal-biomedical-pipeline
       - ./bronze:/data/bronze
       - ./silver:/data/silver
       - ./gold:/data/gold
       - airflow-home:/home/airflow
     command: airflow scheduler
+    ports:
+      - "37100:37100"
+      - "37101:37101"
+      - "37102:37102"
+      - "37103:37103"
   airflow-dag-processor:
     build:
       context: .
@@ -95,10 +100,10 @@ services:
       AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in .env}
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
-      PYTHONPATH: /opt/thesis-ingest/src
+      PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
     volumes:
       - ./dags:/opt/airflow/dags
-      - .:/opt/thesis-ingest
+      - .:/opt/multimodal-biomedical-pipeline
       - airflow-home:/home/airflow
     command: airflow dag-processor
   airflow-api-server:
@@ -120,9 +125,9 @@ services:
       AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in .env}
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
-      PYTHONPATH: /opt/thesis-ingest/src
+      PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
     volumes:
-      - .:/opt/thesis-ingest
+      - .:/opt/multimodal-biomedical-pipeline
       - airflow-home:/home/airflow
     command: airflow api-server --port 8080
     ports: ["8080:8080"]

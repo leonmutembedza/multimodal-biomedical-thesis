@@ -11,10 +11,11 @@ from thesis_ingest.sources.base import Source
 log = logging.getLogger(__name__)
 
 
-def run_ingest(source: Source, ctx, repo, limit=None, workers=None) -> RunSummary:
+def run_ingest(source: Source, ctx, repo, limit=None, workers=None, prepared=False) -> RunSummary:
     run_id = repo.start_run(source.info)
     try:
-        source.prepare(ctx)
+        if not prepared:
+            source.prepare(ctx)
         plans = list(islice(source.plan(ctx), limit)) if limit else list(source.plan(ctx))
     except Exception as exc:
         repo.record_failure(run_id, source.info.source_url, repr(exc)); repo.finish_run(run_id, "failed", str(exc)); raise

@@ -29,6 +29,7 @@ from thesis_ingest.config import get_settings
 from thesis_ingest.storage import make_storage
 
 SOURCES = {"bidmc", "butppg", "vitaldb", "circor", "icbhi", "nih_cxr14"}
+PIPELINE_DAGS = {"ingestion": "thesis_ingestion", "silver": "thesis_silver", "gold": "thesis_gold"}
 logger = logging.getLogger(__name__)
 _token_lock = threading.Lock()
 _airflow_token = ""
@@ -133,9 +134,13 @@ def overview() -> dict[str, Any]:
                ORDER BY d.dataset_id"""
         ).fetchall()
         processing = conn.execute(
-            """SELECT dataset_id,layer,status,records_expected,records_processed,records_failed,
-                      started_at,processing_version
-               FROM catalog.processing_run ORDER BY started_at DESC LIMIT 100"""
+            """SELECT * FROM (
+                   SELECT dataset_id,layer,status,records_expected,records_processed,records_failed,
+                          started_at,processing_version FROM catalog.processing_run
+                   UNION ALL
+                   SELECT dataset_id,'silver',status,input_count,output_count,quarantined_count,
+                          started_at,processing_version FROM catalog.silver_processing_runs
+               ) runs ORDER BY started_at DESC LIMIT 100"""
         ).fetchall()
         runs = conn.execute(
             """SELECT r.ingest_run_id,d.dataset_id,r.status,r.files_expected,r.files_ingested,r.files_failed,
@@ -161,7 +166,7 @@ def overview() -> dict[str, Any]:
         lineage = conn.execute(
             """SELECT d.dataset_id,
                       (SELECT count(*) FROM catalog.record r WHERE r.dataset_id=d.dataset_id AND left(r.source_record_id,1)<>'_') bronze,
-                      (SELECT count(DISTINCT s.source_record_id) FROM catalog.silver_record s WHERE s.dataset_id=d.dataset_id AND s.status='complete') silver,
+                      (SELECT count(DISTINCT s.recording_id) FROM catalog.silver_entities s WHERE s.dataset_id=d.dataset_id AND s.qc_status<>'fail') silver,
                       (SELECT count(DISTINCT g.source_record_id) FROM catalog.gold_artifact g WHERE g.dataset_id=d.dataset_id) gold,
                       (SELECT count(DISTINCT m.source_record_id) FROM catalog.v_ml_ready_records m WHERE m.dataset_id=d.dataset_id) ml_ready
                FROM catalog.dataset d ORDER BY d.dataset_id"""
@@ -173,6 +178,13 @@ def overview() -> dict[str, Any]:
                 """SELECT dataset_id,layer,metric_name,observations,passed,failed,average_value
                    FROM catalog.v_quality_summary ORDER BY dataset_id,layer,metric_name"""
             ).fetchall()
+        silver_quality = conn.execute(
+            """SELECT dataset_id,'silver',rule_id,count(*),count(*) FILTER (WHERE passed),
+                      count(*) FILTER (WHERE NOT passed),
+                      avg(CASE WHEN jsonb_typeof(measured_value)='number' THEN (measured_value #>> '{}')::double precision END)
+               FROM catalog.dq_results GROUP BY dataset_id,rule_id ORDER BY dataset_id,rule_id"""
+        ).fetchall()
+        quality.extend(silver_quality)
     def iso(v):
         return v.isoformat() if hasattr(v, "isoformat") else v
     return {
@@ -188,27 +200,58 @@ def overview() -> dict[str, Any]:
     }
 
 
-def airflow_trigger(dataset: str) -> dict[str, Any]:
+def airflow_trigger(
+    dataset: str, pipeline: str = "ingestion", executor: str = "local", spark_master: str = "",
+    spark_driver_host: str = "", execution_mode: str | None = None,
+) -> dict[str, Any]:
+    if execution_mode is not None:
+        executor = execution_mode
     if dataset not in SOURCES:
         raise ValueError("Unknown dataset")
+    dag_id = PIPELINE_DAGS.get(pipeline)
+    if dag_id is None:
+        raise ValueError("pipeline must be ingestion, silver, or gold")
+    if executor not in {"local", "spark"}:
+        raise ValueError("executor must be local or spark")
+    if pipeline == "ingestion" and executor != "local":
+        raise ValueError("Spark execution is available for Silver and Gold processing")
+    if executor == "spark":
+        from thesis_ingest.processing.distributed import (
+            validate_spark_driver_host,
+            validate_spark_master,
+        )
+        spark_master = validate_spark_master(spark_master)
+        if spark_master.startswith("spark://"):
+            spark_driver_host = validate_spark_driver_host(spark_driver_host)
     settings = get_settings()
     base = settings.airflow_api_url.rstrip("/")
     # Airflow 3's v2 schema requires logical_date to be present; null means
     # this manually triggered run has no scheduled logical timestamp.
-    payload = json.dumps({"logical_date": None, "conf": {"dataset": dataset}}).encode()
-    return _airflow_json_request(f"{base}/dags/thesis_ingestion/dagRuns", payload, "POST")
+    conf = {"dataset": dataset, "pipeline": pipeline, "executor": executor}
+    if executor == "spark":
+        conf["spark_master"] = spark_master
+        conf["spark_driver_host"] = spark_driver_host
+    payload = json.dumps({"logical_date": None, "conf": conf}).encode()
+    return _airflow_json_request(f"{base}/dags/{dag_id}/dagRuns", payload, "POST")
 
 
 def airflow_runs() -> dict[str, Any]:
-    url = f"{get_settings().airflow_api_url.rstrip('/')}/dags/thesis_ingestion/dagRuns?limit=100"
-    return _airflow_json_request(url)
+    base = get_settings().airflow_api_url.rstrip("/")
+    runs = []
+    for dag_id in PIPELINE_DAGS.values():
+        result = _airflow_json_request(f"{base}/dags/{dag_id}/dagRuns?limit=100")
+        runs.extend({**run, "dag_id": dag_id} for run in result.get("dag_runs", []))
+    runs.sort(key=lambda run: run.get("start_date") or run.get("logical_date") or "", reverse=True)
+    return {"dag_runs": runs[:100]}
 
 
-def airflow_task_instances(run_id: str) -> dict[str, Any]:
+def airflow_task_instances(run_id: str, dag_id: str = "thesis_ingestion") -> dict[str, Any]:
     """Return Airflow task states for one run so the dashboard can show DAG progress."""
+    if dag_id not in PIPELINE_DAGS.values():
+        raise ValueError("Unknown pipeline DAG")
     encoded_run_id = quote(run_id, safe="")
     url = (
-        f"{get_settings().airflow_api_url.rstrip('/')}/dags/thesis_ingestion/"
+        f"{get_settings().airflow_api_url.rstrip('/')}/dags/{dag_id}/"
         f"dagRuns/{encoded_run_id}/taskInstances?limit=100"
     )
     return _airflow_json_request(url)
@@ -280,6 +323,46 @@ def layer_records(layer: str, dataset_id: str, limit: int = 100, offset: int = 0
         dataset = conn.execute("SELECT name,modality::text FROM catalog.dataset WHERE dataset_id=%s", (dataset_id,)).fetchone()
         if not dataset:
             raise ValueError("Dataset not found")
+        if layer == "silver":
+            count = conn.execute(
+                """SELECT count(*) FROM (
+                     SELECT DISTINCT recording_id FROM catalog.silver_entities
+                     WHERE dataset_id=%s AND recording_id ILIKE %s AND qc_status<>'fail'
+                   ) records""", (dataset_id, f"%{search}%"),
+            ).fetchone()[0]
+            rows = conn.execute(
+                """WITH latest AS (
+                     SELECT DISTINCT ON (e.recording_id) e.recording_id,e.patient_id,e.modality,e.fs_original,
+                            e.fs_silver,e.duration_s,e.qc_status,e.qc_flags,e.processing_version,e.run_id,
+                            e.silver_path,r.source_record_id
+                     FROM catalog.silver_entities e
+                     LEFT JOIN catalog.record r ON r.dataset_id=e.dataset_id AND r.source_record_id=e.recording_id
+                     WHERE e.dataset_id=%s AND e.recording_id ILIKE %s AND e.qc_status<>'fail'
+                     ORDER BY e.recording_id,e.processed_at DESC
+                   )
+                   SELECT l.recording_id,l.patient_id,l.modality,l.fs_original,l.fs_silver,l.duration_s,
+                          l.qc_status,l.qc_flags,l.processing_version,l.run_id,l.silver_path,
+                          (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
+                           WHERE r.dataset_id=%s AND r.source_record_id=l.recording_id
+                           ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri,
+                          (SELECT g.gold_uri FROM catalog.gold_artifact g WHERE g.dataset_id=%s AND g.source_record_id=l.recording_id ORDER BY g.feature_version DESC LIMIT 1) gold_uri
+                   FROM latest l ORDER BY l.recording_id LIMIT %s OFFSET %s""",
+                (dataset_id, f"%{search}%", dataset_id, dataset_id, limit, offset),
+            ).fetchall()
+            records = []
+            for row in rows:
+                record_id, patient_id, _modality, fs_original, fs_silver, duration, qc_status, qc_flags, version, run_id, image_path, bronze_uri, gold_uri = row
+                silver_uri = image_path or f"silver://{dataset_id}/tables/versions/{version}/runs/{run_id}/silver_records.parquet"
+                records.append({
+                    "id": record_id, "subject": patient_id, "silver_uri": silver_uri,
+                    "version": version, "metadata": {"sampling_rate_hz": fs_silver,
+                        "sampling_rate_original_hz": fs_original, "duration_s": duration,
+                        "qc_status": qc_status, "qc_flags": qc_flags},
+                    "bronze_uri": bronze_uri, "gold_uri": gold_uri, "gold_image_uri": None,
+                    "feature_schema": {},
+                })
+            return {"dataset": {"id": dataset_id, "name": dataset[0], "modality": dataset[1]},
+                    "total": count, "records": records}
         count = conn.execute(f"SELECT count(*) FROM catalog.{table} WHERE dataset_id=%s AND source_record_id ILIKE %s", (dataset_id, f"%{search}%")).fetchone()[0]
         if layer == "silver":
             rows = conn.execute(
@@ -331,15 +414,28 @@ def layer_file_path(layer: str, dataset_id: str, uri: str) -> Path:
     if relative.is_absolute() or not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
         raise ValueError("Invalid artifact path")
     with connect(get_settings().catalog_dsn) as conn:
-        table, column = ("silver_record", "silver_uri") if layer == "silver" else ("gold_artifact", "gold_uri")
-        row = conn.execute(f"SELECT 1 FROM catalog.{table} WHERE dataset_id=%s AND {column}=%s LIMIT 1", (dataset_id, uri)).fetchone()
+        if layer == "silver":
+            row = conn.execute(
+                """SELECT 1 FROM catalog.silver_entities WHERE dataset_id=%s AND silver_path=%s LIMIT 1""",
+                (dataset_id, uri),
+            ).fetchone()
+            if not row:
+                row = conn.execute(
+                    """SELECT 1 FROM catalog.silver_entities WHERE dataset_id=%s
+                       AND 'silver://'||dataset_id||'/tables/versions/'||processing_version||'/runs/'||run_id::text||'/silver_records.parquet'=%s
+                       LIMIT 1""", (dataset_id, uri),
+                ).fetchone()
+        else:
+            row = conn.execute("SELECT 1 FROM catalog.gold_artifact WHERE dataset_id=%s AND gold_uri=%s LIMIT 1", (dataset_id, uri)).fetchone()
         if not row and layer == "gold":
             row = conn.execute("SELECT 1 FROM catalog.gold_artifact WHERE dataset_id=%s AND 'gold://'||dataset_id||'/'||(feature_schema->>'model_image_path')=%s LIMIT 1", (dataset_id, uri)).fetchone()
     if not row:
         raise ValueError("Artifact is not registered for this dataset")
     root = (get_settings().silver_root if layer == "silver" else get_settings().gold_root).resolve()
-    path = (root / dataset_id / relative).resolve(strict=True)
-    if not path.is_relative_to(root / dataset_id) or not path.is_file():
+    dataset_root = (root / dataset_id).resolve(strict=True)
+    path = (dataset_root / relative).resolve(strict=True)
+    table_directory = layer == "silver" and path.name == "silver_records.parquet" and path.is_dir()
+    if not path.is_relative_to(dataset_root) or (not path.is_file() and not table_directory):
         raise ValueError("Artifact path is outside its configured layer root")
     return path
 
@@ -347,34 +443,32 @@ def layer_file_path(layer: str, dataset_id: str, uri: str) -> Path:
 def layer_signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
     with connect(get_settings().catalog_dsn) as conn:
         row = conn.execute(
-            "SELECT silver_uri,metadata FROM catalog.silver_record WHERE dataset_id=%s AND source_record_id=%s AND status='complete' ORDER BY processing_version DESC LIMIT 1",
+            """SELECT processing_version,run_id,fs_silver,channel_name FROM catalog.silver_entities
+               WHERE dataset_id=%s AND recording_id=%s AND modality IN ('ppg','audio')
+               ORDER BY processed_at DESC LIMIT 1""",
             (dataset_id, record_id),
         ).fetchone()
     if not row:
         raise ValueError("Silver signal artifact not found")
-    path = layer_file_path("silver", dataset_id, row[0])
-    with path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
-        reader = csv.reader(stream)
-        header = next(reader, [])
-        channels = header[1:]
-        samples = []
-        for index, values in enumerate(reader):
-            if index >= 12000:
-                break
-            try:
-                timestamp = float(values[0])
-            except (ValueError, IndexError):
-                continue
-            point = {"t": timestamp}
-            for channel_index, channel in enumerate(channels[:8], start=1):
-                try:
-                    point[channel] = float(values[channel_index]) if values[channel_index] else None
-                except (ValueError, IndexError):
-                    point[channel] = None
-            samples.append(point)
-    stride = max(1, math.ceil(len(samples) / 2000))
-    metadata = row[1] if isinstance(row[1], dict) else {}
-    return {"format":"csv", "sampling_rate":metadata.get("sampling_rate_hz"), "channels":channels[:8], "samples":samples[::stride]}
+    uri = f"silver://{dataset_id}/tables/versions/{row[0]}/runs/{row[1]}/silver_records.parquet"
+    path = layer_file_path("silver", dataset_id, uri)
+    try:
+        import pyarrow.dataset as ds
+    except ImportError as exc:
+        raise RuntimeError("Install project dependencies with `uv sync` to preview Silver Parquet data") from exc
+    table = ds.dataset(path, format="parquet").to_table(
+        columns=["signal", "channel_name", "fs_silver", "duration_s"],
+        filter=ds.field("recording_id") == record_id,
+    )
+    if table.num_rows == 0:
+        raise ValueError("No Silver signal rows were found for this recording")
+    item = table.slice(0, 1).to_pylist()[0]
+    values = item.get("signal") or []
+    fs = float(item.get("fs_silver") or row[2] or 1.0)
+    channel = str(item.get("channel_name") or row[3] or "signal")
+    stride = max(1, math.ceil(len(values) / 2000))
+    samples = [{"t": index * stride / fs, channel: float(value)} for index, value in enumerate(values[::stride])]
+    return {"format": "parquet", "sampling_rate": fs, "channels": [channel], "samples": samples}
 
 
 def _catalog_file_path(dataset_id: str, uri: str) -> tuple[Path, str, str]:
@@ -813,7 +907,8 @@ class Handler(BaseHTTPRequestHandler):
                 run_id = unquote(parsed.path.removeprefix("/api/airflow/runs/").removesuffix("/tasks").strip("/"))
                 if not run_id:
                     raise ValueError("DAG run ID is required")
-                self._send(200, airflow_task_instances(run_id))
+                dag_id = query.get("dag_id", ["thesis_ingestion"])[0]
+                self._send(200, airflow_task_instances(run_id, dag_id))
             except (RuntimeError, OSError, json.JSONDecodeError, ValueError) as exc:
                 self._send(503, {"error": str(exc)})
         elif parsed.path == "/api/airflow/runs":
@@ -828,6 +923,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, {"error": str(exc)})
             else:
                 self._send(200, payload)
+        elif parsed.path == "/api/silver/datasets":
+            from thesis_ingest.silver.service import dataset_registry
+            self._send(200, {"datasets": dataset_registry()})
         elif parsed.path.startswith("/api/datasets/"):
             parts = [unquote(part) for part in parsed.path.split("/") if part]
             try:
@@ -871,6 +969,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, layer_signal_preview(query.get("dataset", [""])[0], query.get("record", [""])[0]))
             except (PsycopgError, OSError) as exc:
                 self._send(503, {"error": str(exc)})
+            except (RuntimeError, ImportError) as exc:
+                self._send(503, {"error": str(exc)})
             except ValueError as exc:
                 self._send(422, {"error": str(exc)})
         elif parsed.path == "/api/preview/file":
@@ -895,13 +995,31 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "Not found"})
 
     def do_POST(self) -> None:
-        if self.path != "/api/airflow/runs":
+        if self.path not in {"/api/airflow/runs", "/api/silver/runs"}:
             self._send(404, {"error": "Not found"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length))
-            self._send(201, airflow_trigger(str(body.get("dataset", ""))))
+            if self.path == "/api/silver/runs":
+                dataset = str(body.get("dataset_id", ""))
+                mode = str(body.get("execution_mode", "local"))
+                from thesis_ingest.silver.service import dataset_registry
+                if dataset not in {item["dataset_id"] for item in dataset_registry()}:
+                    raise ValueError("Unknown Silver dataset")
+                self._send(201, airflow_trigger(
+                    dataset, "silver", mode,
+                    str(body.get("spark_master", "")),
+                    str(body.get("spark_driver_host", "")),
+                ))
+                return
+            self._send(201, airflow_trigger(
+                str(body.get("dataset", "")),
+                str(body.get("pipeline", "ingestion")),
+                str(body.get("executor", "local")),
+                str(body.get("spark_master", "")),
+                str(body.get("spark_driver_host", "")),
+            ))
         except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
             self._send(400, {"error": str(exc)})
 
