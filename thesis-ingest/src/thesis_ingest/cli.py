@@ -8,12 +8,42 @@ from thesis_ingest.catalog.migrate import migrate
 from thesis_ingest.catalog.repository import CatalogRepository
 from thesis_ingest.catalog.verify import verify
 from thesis_ingest.config import get_settings
+from thesis_ingest.processing.bidmc import make_gold_windows, process_record
+from thesis_ingest.processing.manifest import write_jsonl
+from thesis_ingest.processing.splits import subject_split
 from thesis_ingest.sources.base import IngestContext
 from thesis_ingest.sources.registry import make, names
 from thesis_ingest.storage import make_storage
 
 app = typer.Typer()
 db_app = typer.Typer(); app.add_typer(db_app, name="db")
+
+
+def _format_bytes(value) -> str:
+    size = float(value or 0)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return f"{size:.1f} TiB"
+
+
+def _report_table(rows) -> str:
+    headers = ("DATASET", "RECORDS", "FILES", "BYTES", "RUN STATUS", "EXPECTED", "INGESTED", "FAILED")
+    values = []
+    for row in rows:
+        values.append((
+            str(row[0]), str(row[1]), str(row[2]), _format_bytes(row[3]),
+            str(row[4] or "-"), str(row[5] if row[5] is not None else "-"),
+            str(row[6] if row[6] is not None else "-"), str(row[7] if row[7] is not None else "-"),
+        ))
+    widths = [max(len(headers[i]), *(len(row[i]) for row in values)) for i in range(len(headers))]
+    line = "+-" + "-+-".join("-" * width for width in widths) + "-+"
+    output = [line, "| " + " | ".join(headers[i].ljust(widths[i]) for i in range(len(headers))) + " |", line]
+    for row in values:
+        output.append("| " + " | ".join(row[i].rjust(widths[i]) if i > 0 else row[i].ljust(widths[i]) for i in range(len(headers))) + " |")
+    output.append(line)
+    return "\n".join(output)
 
 @db_app.command("migrate")
 def db_migrate():
@@ -47,7 +77,84 @@ def verify_files(source: str, sample: int | None = None):
 @app.command()
 def report():
     with connect(get_settings().catalog_dsn) as conn:
-        for row in CatalogRepository(conn).report(): typer.echo("\t".join(str(value) for value in row))
+        rows = CatalogRepository(conn).report()
+    typer.echo(_report_table(rows) if rows else "No datasets found.")
+
+@app.command("process-silver")
+def process_silver(dataset: str, version: str = "v1", limit: int | None = None):
+    """Create an idempotent silver manifest for completed bronze records."""
+    settings = get_settings()
+    output = settings.silver_root / dataset / f"records-{version}.jsonl"
+    with connect(settings.catalog_dsn) as conn:
+        repo = CatalogRepository(conn)
+        candidates = repo.processing_candidates(dataset, version)
+        if dataset == "bidmc":
+            candidates = [
+                row for row in candidates
+                if not (settings.silver_root / "bidmc" / "signals" / f"{row[0]}.csv").exists()
+            ]
+        else:
+            candidates = [row for row in candidates if row[4] is None]
+        if limit is not None:
+            candidates = candidates[:limit]
+        run_id = repo.start_processing(dataset, "silver", version)
+        rows = []
+        for row in candidates:
+            metadata = {
+                "dataset_id": dataset,
+                "source_record_id": row[0],
+                "subject_id": row[1],
+                "bronze_uri": row[3],
+                "silver_uri": f"silver://{dataset}/records/{row[0]}-{version}.json",
+                "modality_attrs": row[2] or {},
+                "processing_version": version,
+            }
+            if dataset == "bidmc" and not row[0].startswith("_"):
+                metadata.update(process_record(settings.bronze_root, row[0], settings.silver_root))
+            rows.append(metadata)
+        write_jsonl(output, rows)
+        repo.save_silver_manifest(run_id, dataset, version, rows)
+        repo.finish_processing(run_id, "succeeded", len(rows), len(rows))
+    typer.echo(f"silver: {dataset}, {len(rows)} records, {output}")
+
+@app.command("process-gold")
+def process_gold(dataset: str, version: str = "v1", limit: int | None = None):
+    """Create an idempotent gold manifest from completed silver records."""
+    settings = get_settings()
+    output = settings.gold_root / dataset / f"records-{version}.jsonl"
+    with connect(settings.catalog_dsn) as conn:
+        repo = CatalogRepository(conn)
+        candidates = repo.gold_candidates(dataset, version)
+        if limit is not None:
+            candidates = candidates[:limit]
+        run_id = repo.start_processing(dataset, "gold", version)
+        rows = []
+        for row in candidates:
+            metadata = {
+                "dataset_id": dataset,
+                "source_record_id": row[0],
+                "silver_uri": row[1],
+                "gold_uri": f"gold://{dataset}/records/{row[0]}-{version}.json",
+                "feature_version": version,
+                "labels": {},
+                "feature_schema": {"status": "manifest_only"},
+                "split": subject_split(row[3], version),
+            }
+            if dataset == "bidmc" and not row[0].startswith("_"):
+                metadata.update(make_gold_windows(settings.silver_root, settings.gold_root, row[0]))
+                metadata["feature_schema"] = {"type": "fixed_windows", "window_s": 10.0}
+            rows.append(metadata)
+        write_jsonl(output, rows)
+        repo.save_gold_manifest(run_id, dataset, version, rows)
+        repo.finish_processing(run_id, "succeeded", len(rows), len(rows))
+    typer.echo(f"gold: {dataset}, {len(rows)} records, {output}")
+
+@app.command("processing-report")
+def processing_report(dataset: str | None = None):
+    """Show silver/gold processing runs and completion counts."""
+    with connect(get_settings().catalog_dsn) as conn:
+        for row in CatalogRepository(conn).processing_report(dataset):
+            typer.echo("\t".join(str(value) for value in row))
 
 @app.command()
 def find(dataset: str | None = None, modality: str | None = None, role: str | None = None, record: str | None = None, limit: int = 100, resolve: bool = False):

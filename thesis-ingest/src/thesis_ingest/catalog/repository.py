@@ -39,3 +39,91 @@ class CatalogRepository:
 
     def report(self):
         return self.conn.execute("""SELECT d.dataset_id, count(DISTINCT r.record_pk), count(f.file_pk), coalesce(sum(f.size_bytes),0), latest.status, latest.files_expected, latest.files_ingested, latest.files_failed FROM catalog.dataset d LEFT JOIN catalog.record r ON r.dataset_id=d.dataset_id LEFT JOIN catalog.raw_file f ON f.record_pk=r.record_pk LEFT JOIN LATERAL (SELECT status,files_expected,files_ingested,files_failed FROM catalog.ingest_run x WHERE x.dataset_id=d.dataset_id ORDER BY started_at DESC LIMIT 1) latest ON true GROUP BY d.dataset_id,latest.status,latest.files_expected,latest.files_ingested,latest.files_failed ORDER BY d.dataset_id""").fetchall()
+
+    def start_processing(self, dataset_id, layer, version, ingest_run_id=None):
+        return self.conn.execute(
+            "INSERT INTO catalog.processing_run(dataset_id,layer,processing_version,source_ingest_run_id) VALUES (%s,%s,%s,%s) RETURNING processing_run_id",
+            (dataset_id, layer, version, ingest_run_id),
+        ).fetchone()[0]
+
+    def finish_processing(self, run_id, status, expected, processed, failed=0, notes=None):
+        self.conn.execute(
+            "UPDATE catalog.processing_run SET status=%s,records_expected=%s,records_processed=%s,records_failed=%s,finished_at=now(),notes=%s WHERE processing_run_id=%s",
+            (status, expected, processed, failed, notes, run_id),
+        )
+
+    def processing_candidates(self, dataset_id, version):
+        return self.conn.execute(
+            """SELECT r.source_record_id, s.source_subject_id, r.modality_attrs,
+                      min(f.storage_uri) AS bronze_uri, sr.silver_uri
+               FROM catalog.record r
+               LEFT JOIN catalog.subject s ON s.subject_pk=r.subject_pk
+               JOIN catalog.raw_file f ON f.record_pk=r.record_pk
+               LEFT JOIN catalog.silver_record sr
+                 ON sr.dataset_id=r.dataset_id
+                AND sr.source_record_id=r.source_record_id
+                AND sr.processing_version=%s
+               WHERE r.dataset_id=%s
+               GROUP BY r.source_record_id,s.source_subject_id,r.modality_attrs
+                       ,sr.silver_uri
+               ORDER BY r.source_record_id""",
+            (version, dataset_id),
+        ).fetchall()
+
+    def save_silver_manifest(self, run_id, dataset_id, version, rows):
+        with self.conn.transaction():
+            for row in rows:
+                self.conn.execute(
+                    """INSERT INTO catalog.silver_record
+                       (processing_run_id,dataset_id,source_record_id,bronze_uri,silver_uri,processing_version,status,metadata)
+                       VALUES (%s,%s,%s,%s,%s,%s,'complete',%s)
+                       ON CONFLICT(dataset_id,source_record_id,processing_version)
+                       DO UPDATE SET processing_run_id=EXCLUDED.processing_run_id,
+                                     silver_uri=EXCLUDED.silver_uri,status='complete',
+                                     metadata=EXCLUDED.metadata""",
+                    (run_id, dataset_id, row["source_record_id"], row["bronze_uri"],
+                     row["silver_uri"], version, Jsonb(jsonable(row))),
+                )
+
+    def gold_candidates(self, dataset_id, version):
+        return self.conn.execute(
+            """SELECT sr.source_record_id, sr.silver_uri, sr.metadata, sub.source_subject_id
+               FROM catalog.silver_record sr
+               LEFT JOIN catalog.subject sub ON sub.subject_pk = sr.subject_pk
+               WHERE sr.dataset_id=%s AND sr.status='complete'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM catalog.gold_artifact g
+                   WHERE g.dataset_id=sr.dataset_id
+                     AND g.source_record_id=sr.source_record_id
+                     AND g.feature_version=%s
+                 )
+               ORDER BY source_record_id""",
+            (dataset_id, version),
+        ).fetchall()
+
+    def save_gold_manifest(self, run_id, dataset_id, version, rows):
+        with self.conn.transaction():
+            for row in rows:
+                self.conn.execute(
+                    """INSERT INTO catalog.gold_artifact
+                       (processing_run_id,dataset_id,source_record_id,silver_uri,gold_uri,feature_version,split,labels,feature_schema)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT(dataset_id,source_record_id,feature_version)
+                       DO UPDATE SET processing_run_id=EXCLUDED.processing_run_id,
+                                     gold_uri=EXCLUDED.gold_uri,
+                                     labels=EXCLUDED.labels,
+                                     feature_schema=EXCLUDED.feature_schema""",
+                    (run_id, dataset_id, row["source_record_id"], row["silver_uri"],
+                     row["gold_uri"], version, row.get("split"), Jsonb(jsonable(row.get("labels", {}))),
+                     Jsonb(jsonable(row.get("feature_schema", {})))),
+                )
+
+    def processing_report(self, dataset_id=None):
+        if dataset_id:
+            return self.conn.execute(
+                "SELECT * FROM catalog.v_processing_status WHERE dataset_id=%s ORDER BY started_at DESC",
+                (dataset_id,),
+            ).fetchall()
+        return self.conn.execute(
+            "SELECT * FROM catalog.v_processing_status ORDER BY started_at DESC"
+        ).fetchall()
