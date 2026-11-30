@@ -38,6 +38,24 @@ class CatalogRepository:
         return self.conn.execute("SELECT * FROM catalog.v_raw_files" + where + " ORDER BY storage_uri LIMIT %s", params).fetchall()
 
     def report(self):
+        if getattr(self.conn, "dialect", None) == "sqlite":
+            return self.conn.execute(
+                """WITH ranked_runs AS (
+                       SELECT dataset_id,status,files_expected,files_ingested,files_failed,
+                              row_number() OVER (PARTITION BY dataset_id ORDER BY started_at DESC) AS run_rank
+                       FROM catalog.ingest_run
+                   )
+                   SELECT d.dataset_id,count(DISTINCT r.record_pk),count(f.file_pk),
+                          coalesce(sum(f.size_bytes),0),latest.status,latest.files_expected,
+                          latest.files_ingested,latest.files_failed
+                   FROM catalog.dataset d
+                   LEFT JOIN catalog.record r ON r.dataset_id=d.dataset_id
+                   LEFT JOIN catalog.raw_file f ON f.record_pk=r.record_pk
+                   LEFT JOIN ranked_runs latest ON latest.dataset_id=d.dataset_id AND latest.run_rank=1
+                   GROUP BY d.dataset_id,latest.status,latest.files_expected,
+                            latest.files_ingested,latest.files_failed
+                   ORDER BY d.dataset_id"""
+            ).fetchall()
         return self.conn.execute("""SELECT d.dataset_id, count(DISTINCT r.record_pk), count(f.file_pk), coalesce(sum(f.size_bytes),0), latest.status, latest.files_expected, latest.files_ingested, latest.files_failed FROM catalog.dataset d LEFT JOIN catalog.record r ON r.dataset_id=d.dataset_id LEFT JOIN catalog.raw_file f ON f.record_pk=r.record_pk LEFT JOIN LATERAL (SELECT status,files_expected,files_ingested,files_failed FROM catalog.ingest_run x WHERE x.dataset_id=d.dataset_id ORDER BY started_at DESC LIMIT 1) latest ON true GROUP BY d.dataset_id,latest.status,latest.files_expected,latest.files_ingested,latest.files_failed ORDER BY d.dataset_id""").fetchall()
 
     def start_processing(self, dataset_id, layer, version, ingest_run_id=None):

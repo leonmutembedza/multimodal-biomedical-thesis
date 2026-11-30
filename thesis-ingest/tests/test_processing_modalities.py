@@ -1,149 +1,151 @@
 import csv
 import gzip
+import hashlib
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 import wfdb
 from PIL import Image
 
-from thesis_ingest.processing.modalities import build_gold_record, process_silver_record
+from thesis_ingest.gold.records import _audio_gold, _image_gold, _ppg_gold
+from thesis_ingest.silver.adapters.datasets import (
+    BIDMCAdapter,
+    ICBHIAdapter,
+    VitalDBAdapter,
+)
+from thesis_ingest.silver.models import BronzeFileRef, BronzeRecord
+from thesis_ingest.silver.transforms.audio import preprocess_audio
+from thesis_ingest.silver.transforms.images import standardize_grayscale
 
 
-def _wfdb_files(root: Path, record_id: str = "signal01") -> list[tuple[str, Path]]:
-    root.mkdir(parents=True, exist_ok=True)
-    signal = np.column_stack((np.arange(32), np.sin(np.arange(32)) * 10)).astype(float)
-    wfdb.wrsamp(record_id, fs=8, units=["mV", "mV"], sig_name=["PLETH", "RESP"],
-                p_signal=signal, write_dir=str(root))
-    return [("ppg_header" if path.suffix == ".hea" else "ppg_waveform", path)
-            for path in sorted(root.iterdir()) if path.suffix in {".hea", ".dat"}]
+def _file(path: Path, role: str, file_id: str) -> BronzeFileRef:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return BronzeFileRef(file_id, f"bronze://fixture/{path.name}", digest, role, str(path))
 
 
-def test_wfdb_silver_and_ppg_gold_are_modality_aware(tmp_path):
-    bronze = tmp_path / "bronze"
-    silver, gold = tmp_path / "silver", tmp_path / "gold"
-    files = _wfdb_files(bronze)
-    result = process_silver_record("butppg", "signal01", "ppg", files, silver)
-    assert result["sampling_rate_hz"] == 8
-    assert result["channels"] == ["PLETH", "RESP"]
-    assert result["quality_flags"]["valid"] is True
-    next_version = process_silver_record("butppg", "signal01", "ppg", files, silver, "v2")
-    assert next_version["artifact_path"].startswith("versions/v2/")
-    assert (silver / "butppg" / result["artifact_path"]).is_file()
-    assert (silver / "butppg" / next_version["artifact_path"]).is_file()
+def _record(dataset: str, modality: str, record_id: str, patient_id: str | None, files, attrs=None):
+    return BronzeRecord(dataset, record_id, patient_id, modality, attrs or {}, {}, tuple(files))
+
+
+def _context(root: Path):
+    return {"run_id": "fixture-run", "params_hash": "a" * 64,
+            "processed_at": "2026-01-01T00:00:00+00:00",
+            "staging_root": str(root), "silver_uri_prefix": "silver://fixture/run"}
+
+
+def test_wfdb_ppg_adapter_preserves_source_labels_and_signal_units(tmp_path):
+    signal = np.sin(np.arange(1000) * (2 * np.pi * 1.2 / 125))
+    wfdb.wrsamp("test", fs=125, units=["mV"], sig_name=["PLETH"],
+                p_signal=signal[:, None], write_dir=str(tmp_path))
+    files = [_file(tmp_path / "test.hea", "ppg_header", "1"),
+             _file(tmp_path / "test.dat", "ppg_waveform", "2")]
     attrs = {"quality_label": 1, "reference_hr_bpm": 72}
-    gold_result = build_gold_record("butppg", "signal01", "ppg", silver, gold,
-                                    result, attrs, "subject01", "v1", ppg_window_s=1)
-    assert gold_result["window_count"] == 4
-    assert gold_result["labels"] == attrs
-    with (gold / "butppg" / gold_result["gold_artifact_path"]).open(newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    assert len(rows) == 4
-    assert "PLETH_rms" in rows[0]
+    record = _record("bidmc", "ppg", "test", "subject1", files, attrs)
+    params = {"processing_version": "v1", "low_hz": 0.5, "high_hz": 8.0,
+              "target_fs": 100, "min_segment_s": 1.0}
+    result = BIDMCAdapter().transform(record, params, _context(tmp_path))
+    assert result.entities
+    assert result.entities[0].units == "mV"
+    assert result.entities[0].fs_silver == 100
+    assert result.entities[0].metadata["quality_label"] == 1
 
 
-def test_butppg_preserves_ppg_ecg_and_acc_as_separate_native_rate_signals(tmp_path):
-    bronze = tmp_path / "bronze"
-    bronze.mkdir()
-    files = []
-    for role, suffix, rate in (("ppg", "PPG", 10), ("ecg", "ECG", 20), ("acc", "ACC", 5)):
-        record_id = f"123001_{suffix}"
-        signal = np.column_stack((np.sin(np.arange(30)), np.cos(np.arange(30))))
-        wfdb.wrsamp(record_id, fs=rate, units=["mV", "mV"], sig_name=[f"{role}_x", f"{role}_y"],
-                    p_signal=signal, write_dir=str(bronze))
-        files.extend([(f"{role}_header", bronze / f"{record_id}.hea"),
-                      (f"{role}_waveform", bronze / f"{record_id}.dat")])
-    silver, gold = tmp_path / "silver", tmp_path / "gold"
-    result = process_silver_record("butppg", "123001", "ppg", files, silver)
-    assert set(result["signal_artifacts"]) == {"ppg", "ecg", "acc"}
-    assert result["signal_artifacts"]["ecg"]["sampling_rate_hz"] == 20
-    gold_result = build_gold_record("butppg", "123001", "ppg", silver, gold,
-                                    result, {"quality_label": 1}, "123", "v1", ppg_window_s=1)
-    assert set(gold_result["signal_feature_artifacts"]) == {"ppg", "ecg", "acc"}
-    for rel in gold_result["signal_feature_artifacts"].values():
-        assert (gold / "butppg" / rel).is_file()
-
-
-def test_vitaldb_gzip_csv_silver_streams_and_counts_missing(tmp_path):
-    path = tmp_path / "track.csv"
+def test_vitaldb_missing_rows_split_without_collapsing_timestamps(tmp_path):
+    path = tmp_path / "track.csv.gz"
     with gzip.open(path, "wt", newline="") as handle:
         handle.write("Time,PLETH\n0,0.2\n0.1,nan\n0.2,0.4\n")
-    result = process_silver_record("vitaldb", "case1_tid1", "ppg", [("waveform", path)], tmp_path / "silver")
-    assert result["n_samples"] == 3
-    assert result["n_missing_values"] == 1
-    assert result["sampling_rate_hz"] == 10
-    assert result["quality_flags"]["valid"] is False
+    record = _record("vitaldb", "ppg", "case1_tid1", "1", [_file(path, "waveform", "1")])
+    params = {"processing_version": "v1", "low_hz": 0.2, "high_hz": 4.0,
+              "target_fs": None, "min_segment_s": 0.05}
+    result = VitalDBAdapter().transform(record, params, _context(tmp_path))
+    assert len(result.entities) == 2
+    assert [entity.metrics["segment_start_s"] for entity in result.entities] == [0.0, 0.2]
+    assert all(entity.metrics["source_gap_fraction"] > 0 for entity in result.entities)
 
 
-def test_audio_silver_annotations_and_gold_features(tmp_path):
-    bronze = tmp_path / "bronze"
-    bronze.mkdir()
-    wav_path = bronze / "101_1b1_Al_sc_Meditron.wav"
-    time = np.arange(2000) / 2000
-    sf.write(wav_path, (0.3 * np.sin(2 * np.pi * 120 * time)).astype("float32"), 2000)
-    annotation = bronze / "101_1b1_Al_sc_Meditron.txt"
-    annotation.write_text("0.0 0.5 1 0\n0.5 1.0 0 1\n", encoding="utf-8")
-    files = [("audio", wav_path), ("annotation", annotation)]
-    silver, gold = tmp_path / "silver", tmp_path / "gold"
-    result = process_silver_record("icbhi", "101_1b1_Al_sc_Meditron", "audio", files, silver)
-    assert result["n_annotations"] == 2
-    assert result["n_crackle_cycles"] == 1
-    assert result["n_wheeze_cycles"] == 1
-    attrs = {"diagnosis": "COPD"}
-    gold_result = build_gold_record("icbhi", "101_1b1_Al_sc_Meditron", "audio", silver, gold,
-                                    result, attrs, "101", "v1", audio_window_s=0.25)
-    assert gold_result["window_count"] == 4
-    with (gold / "icbhi" / gold_result["gold_artifact_path"]).open(newline="") as handle:
+def test_audio_preprocessing_preserves_channels_and_amplitude():
+    time = np.arange(8000) / 8000
+    samples = np.column_stack((0.2 * np.sin(2 * np.pi * 100 * time),
+                               0.4 * np.sin(2 * np.pi * 200 * time)))
+    output, rate, metrics = preprocess_audio(samples, 8000)
+    assert output.shape == samples.shape
+    assert rate == 8000
+    assert np.max(np.abs(output[:, 0])) == pytest.approx(0.2, abs=1e-5)
+    assert np.max(np.abs(output[:, 1])) == pytest.approx(0.4, abs=1e-5)
+    assert metrics["normalized"] is False
+
+
+def test_icbhi_adapter_emits_channels_as_distinct_entities(tmp_path):
+    path = tmp_path / "101_1b1_Al_sc_Meditron.wav"
+    samples = np.column_stack((np.sin(np.arange(4000) / 10) * 0.2,
+                               np.cos(np.arange(4000) / 12) * 0.4)).astype("float32")
+    sf.write(path, samples, 4000, subtype="FLOAT")
+    annotation = tmp_path / "101_1b1_Al_sc_Meditron.txt"
+    annotation.write_text("0 0.5 1 0\n0.5 1 0 1\n", encoding="utf-8")
+    record = _record("icbhi", "audio", path.stem,
+                     "101", [_file(path, "audio", "1"), _file(annotation, "annotation", "2")])
+    params = {"processing_version": "v1", "target_fs": None,
+              "low_hz": None, "high_hz": None, "min_segment_s": 0.1}
+    result = ICBHIAdapter().transform(record, params, _context(tmp_path))
+    assert [entity.channel_name for entity in result.entities] == ["channel_1", "channel_2"]
+    assert result.annotations[0]["crackles"] == 1
+    assert result.annotations[1]["wheezes"] == 1
+
+
+def test_palette_and_sixteen_bit_images_decode_without_clipping():
+    palette = Image.new("P", (2, 1))
+    palette.putdata([0, 1])
+    palette.putpalette([0, 0, 0, 255, 255, 255] + [0] * (768 - 6))
+    gray, info = standardize_grayscale(palette)
+    assert gray.tolist() == [[0, 255]]
+    assert info["palette_decoded"] is True
+    wide, wide_info = standardize_grayscale(np.array([[0, 65535]], dtype=np.uint16))
+    assert wide.dtype == np.uint16
+    assert wide_info["bit_depth"] == 16
+    assert wide.tolist() == [[0, 65535]]
+
+
+def test_ppg_gold_keeps_targets_out_of_feature_table(tmp_path):
+    artifact = tmp_path / "silver.csv"
+    artifact.write_text("timestamp_s,PLETH\n" + "".join(f"{i / 4},{np.sin(i / 4)}\n" for i in range(16)), encoding="utf-8")
+    features = tmp_path / "features.csv"
+    result = _ppg_gold("record1", artifact, features,
+                       {"sampling_rate_hz": 4}, {"quality_label": 1, "reference_hr_bpm": 70}, 1.0)
+    with features.open(newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert rows[0]["diagnosis"] == "COPD"
-    assert "spectral_centroid_hz" in rows[0]
+    with (tmp_path / result["targets_csv"]).open(newline="") as handle:
+        targets = list(csv.DictReader(handle))
+    assert len(rows) == len(targets) == 4
+    assert "quality_label" not in rows[0]
+    assert targets[0]["quality_label"] == "1"
 
 
-def test_circor_segmentation_and_murmur_targets_reach_gold(tmp_path):
-    bronze = tmp_path / "bronze"
-    bronze.mkdir()
-    wav_path = bronze / "50782_AV.wav"
-    sf.write(wav_path, np.zeros(12000, dtype="float32"), 4000)
-    annotation = bronze / "50782_AV.txt"
-    annotation.write_text("0.0 0.2 1\n0.2 0.5 2\n0.5 0.8 3\n", encoding="utf-8")
-    silver, gold = tmp_path / "silver", tmp_path / "gold"
-    result = process_silver_record("circor", "50782_AV", "audio",
-                                   [("audio", wav_path), ("annotation", annotation)], silver)
-    attrs = {"subject_info": {"Murmurs": "Present", "Murmurs_Location": "AV"}}
-    gold_result = build_gold_record("circor", "50782_AV", "audio", silver, gold,
-                                    result, attrs, "50782", "v1", audio_window_s=0.5)
-    assert gold_result["labels"] == {"murmur": "Present", "murmur_location": "AV"}
-    with (gold / "circor" / gold_result["gold_artifact_path"]).open(newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    assert rows[0]["cycle_labels"] == "1|2"
+def test_audio_and_image_gold_emit_separate_targets_and_box_status(tmp_path):
+    audio_path = tmp_path / "audio.wav"
+    frames = np.column_stack((np.sin(np.arange(8000) / 10) * 0.2,
+                              np.cos(np.arange(8000) / 12) * 0.4)).astype("float32")
+    sf.write(audio_path, frames, 4000, subtype="FLOAT")
+    annotation_path = tmp_path / "annotations.csv"
+    annotation_path.write_text("start_s,end_s,cycle_label,crackles,wheezes\n0,1,,1,0\n", encoding="utf-8")
+    result = _audio_gold("audio1", audio_path, tmp_path / "audio-features.csv",
+                         {"sampling_rate_hz": 4000}, {"diagnosis": "COPD"},
+                         [{"start_s": 0, "end_s": 1, "crackles": 1, "wheezes": 0}], 1.0)
+    with (tmp_path / result["features_csv"]).open(newline="") as handle:
+        features = next(csv.DictReader(handle))
+    with (tmp_path / result["targets_csv"]).open(newline="") as handle:
+        targets = next(csv.DictReader(handle))
+    assert "diagnosis" not in features
+    assert len(result["feature_schema"]["features_per_channel"]) == 17
+    assert "channel_2_rms" in features
+    assert targets["diagnosis"] == "COPD"
 
-
-def test_float_audio_keeps_source_precision_in_silver(tmp_path):
-    bronze = tmp_path / "bronze"
-    bronze.mkdir()
-    path = bronze / "float.wav"
-    samples = np.linspace(-1.2, 1.2, 1000, dtype=np.float32)
-    sf.write(path, samples, 1000, subtype="FLOAT")
-    result = process_silver_record("icbhi", "float_record", "audio", [("audio", path)], tmp_path / "silver")
-    assert result["artifact_format"] == "wav"
-    silver_path = tmp_path / "silver" / "icbhi" / result["artifact_path"]
-    assert sf.info(silver_path).subtype == "FLOAT"
-    copied, _ = sf.read(silver_path, dtype="float32")
-    assert np.allclose(copied, samples)
-
-
-def test_image_silver_and_gold_preserve_source_and_make_model_input(tmp_path):
-    bronze = tmp_path / "bronze"
-    bronze.mkdir()
-    image_path = bronze / "image.png"
-    pixels = np.arange(80, dtype=np.uint8).reshape(8, 10)
-    Image.fromarray(pixels).save(image_path)
-    silver, gold = tmp_path / "silver", tmp_path / "gold"
-    result = process_silver_record("nih_cxr14", "image", "image", [("image", image_path)], silver)
-    assert result["width_px"] == 10 and result["height_px"] == 8
-    gold_result = build_gold_record("nih_cxr14", "image", "image", silver, gold,
-                                    result, {"finding_labels": ["Atelectasis"]}, "subject1", "v1")
-    model_image = gold / "nih_cxr14" / gold_result["model_image_path"]
-    assert Image.open(model_image).size == (224, 224)
-    assert gold_result["labels"] == ["Atelectasis"]
-    assert (silver / "nih_cxr14" / result["artifact_path"]).exists()
+    image_path = tmp_path / "image.png"
+    Image.fromarray(np.arange(64, dtype=np.uint16).reshape(8, 8) * 1000).save(image_path)
+    image_result = _image_gold("image1", image_path, tmp_path / "gold-image",
+                               {"bounding_boxes": [{"x": 1, "y": 2, "w": 3, "h": 4, "finding_label": "Nodule"}]},
+                               224, "v1")
+    assert image_result["mask_artifact"] is None
+    assert image_result["mask_status"] == "source_has_boxes_only"
+    assert image_result["annotations_csv"] == "bounding-boxes.csv"

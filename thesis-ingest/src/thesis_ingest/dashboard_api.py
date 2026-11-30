@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import ipaddress
 import json
 import logging
 import math
@@ -22,11 +23,9 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from psycopg import Error as PsycopgError
-
-from thesis_ingest.catalog.db import connect
+from thesis_ingest.catalog.db import CATALOG_ERRORS, connect
 from thesis_ingest.config import get_settings
-from thesis_ingest.storage import make_storage
+from thesis_ingest.storage import make_layer_storage, make_storage
 
 SOURCES = {"bidmc", "butppg", "vitaldb", "circor", "icbhi", "nih_cxr14"}
 PIPELINE_DAGS = {"ingestion": "thesis_ingestion", "silver": "thesis_silver", "gold": "thesis_gold"}
@@ -115,24 +114,48 @@ def _airflow_json_request(url: str, data: bytes | None = None, method: str | Non
 def overview() -> dict[str, Any]:
     settings = get_settings()
     with connect(settings.catalog_dsn) as conn:
-        datasets = conn.execute(
-            """SELECT d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,
-                      count(DISTINCT r.record_pk) FILTER (WHERE left(r.source_record_id,1) <> '_') records,
-                      count(f.file_pk) files,coalesce(sum(f.size_bytes),0) bytes,
-                      latest.status,latest.files_expected,latest.files_ingested,latest.files_failed,
-                      latest.started_at
-               FROM catalog.dataset d
-               LEFT JOIN catalog.record r ON r.dataset_id=d.dataset_id
-               LEFT JOIN catalog.raw_file f ON f.record_pk=r.record_pk
-               LEFT JOIN LATERAL (
-                   SELECT status,files_expected,files_ingested,files_failed,started_at
-                   FROM catalog.ingest_run x WHERE x.dataset_id=d.dataset_id
-                   ORDER BY started_at DESC LIMIT 1
-               ) latest ON true
-               GROUP BY d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,latest.status,latest.files_expected,
-                        latest.files_ingested,latest.files_failed,latest.started_at
-               ORDER BY d.dataset_id"""
-        ).fetchall()
+        if getattr(conn, "dialect", None) == "sqlite":
+            # SQLite has no LATERAL join. Rank runs first, then join the latest
+            # one per dataset; this keeps the same response shape as PostgreSQL.
+            datasets = conn.execute(
+                """WITH ranked_runs AS (
+                       SELECT dataset_id,status,files_expected,files_ingested,files_failed,started_at,
+                              row_number() OVER (PARTITION BY dataset_id ORDER BY started_at DESC) AS run_rank
+                       FROM catalog.ingest_run
+                   )
+                   SELECT d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,
+                          count(DISTINCT CASE WHEN substr(r.source_record_id,1,1) <> '_'
+                                              THEN r.record_pk END) records,
+                          count(f.file_pk) files,coalesce(sum(f.size_bytes),0) bytes,
+                          latest.status,latest.files_expected,latest.files_ingested,latest.files_failed,
+                          latest.started_at
+                   FROM catalog.dataset d
+                   LEFT JOIN catalog.record r ON r.dataset_id=d.dataset_id
+                   LEFT JOIN catalog.raw_file f ON f.record_pk=r.record_pk
+                   LEFT JOIN ranked_runs latest ON latest.dataset_id=d.dataset_id AND latest.run_rank=1
+                   GROUP BY d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,latest.status,
+                            latest.files_expected,latest.files_ingested,latest.files_failed,latest.started_at
+                   ORDER BY d.dataset_id"""
+            ).fetchall()
+        else:
+            datasets = conn.execute(
+                """SELECT d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,
+                          count(DISTINCT r.record_pk) FILTER (WHERE left(r.source_record_id,1) <> '_') records,
+                          count(f.file_pk) files,coalesce(sum(f.size_bytes),0) bytes,
+                          latest.status,latest.files_expected,latest.files_ingested,latest.files_failed,
+                          latest.started_at
+                   FROM catalog.dataset d
+                   LEFT JOIN catalog.record r ON r.dataset_id=d.dataset_id
+                   LEFT JOIN catalog.raw_file f ON f.record_pk=r.record_pk
+                   LEFT JOIN LATERAL (
+                       SELECT status,files_expected,files_ingested,files_failed,started_at
+                       FROM catalog.ingest_run x WHERE x.dataset_id=d.dataset_id
+                       ORDER BY started_at DESC LIMIT 1
+                   ) latest ON true
+                   GROUP BY d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,latest.status,latest.files_expected,
+                            latest.files_ingested,latest.files_failed,latest.started_at
+                   ORDER BY d.dataset_id"""
+            ).fetchall()
         processing = conn.execute(
             """SELECT * FROM (
                    SELECT dataset_id,layer,status,records_expected,records_processed,records_failed,
@@ -330,15 +353,29 @@ def layer_records(layer: str, dataset_id: str, limit: int = 100, offset: int = 0
                      WHERE dataset_id=%s AND recording_id ILIKE %s AND qc_status<>'fail'
                    ) records""", (dataset_id, f"%{search}%"),
             ).fetchone()[0]
-            rows = conn.execute(
-                """WITH latest AS (
-                     SELECT DISTINCT ON (e.recording_id) e.recording_id,e.patient_id,e.modality,e.fs_original,
-                            e.fs_silver,e.duration_s,e.qc_status,e.qc_flags,e.processing_version,e.run_id,
-                            e.silver_path,r.source_record_id
-                     FROM catalog.silver_entities e
-                     LEFT JOIN catalog.record r ON r.dataset_id=e.dataset_id AND r.source_record_id=e.recording_id
-                     WHERE e.dataset_id=%s AND e.recording_id ILIKE %s AND e.qc_status<>'fail'
-                     ORDER BY e.recording_id,e.processed_at DESC
+            if getattr(conn, "dialect", None) == "sqlite":
+                latest_sql = """WITH ranked AS (
+                       SELECT e.recording_id,e.patient_id,e.modality,e.fs_original,e.fs_silver,e.duration_s,
+                              e.qc_status,e.qc_flags,e.processing_version,e.run_id,e.silver_path,
+                              row_number() OVER (PARTITION BY e.recording_id ORDER BY e.processed_at DESC) AS row_num
+                       FROM catalog.silver_entities e
+                       WHERE e.dataset_id=%s AND e.recording_id ILIKE %s AND e.qc_status<>'fail'
+                   ), latest AS (SELECT * FROM ranked WHERE row_num=1)
+                   SELECT l.recording_id,l.patient_id,l.modality,l.fs_original,l.fs_silver,l.duration_s,
+                          l.qc_status,l.qc_flags,l.processing_version,l.run_id,l.silver_path,
+                          (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
+                           WHERE r.dataset_id=%s AND r.source_record_id=l.recording_id
+                           ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri,
+                          (SELECT g.gold_uri FROM catalog.gold_artifact g WHERE g.dataset_id=%s AND g.source_record_id=l.recording_id ORDER BY g.feature_version DESC LIMIT 1) gold_uri
+                   FROM latest l ORDER BY l.recording_id LIMIT %s OFFSET %s"""
+            else:
+                latest_sql = """WITH latest AS (
+                       SELECT DISTINCT ON (e.recording_id) e.recording_id,e.patient_id,e.modality,e.fs_original,
+                              e.fs_silver,e.duration_s,e.qc_status,e.qc_flags,e.processing_version,e.run_id,
+                              e.silver_path
+                       FROM catalog.silver_entities e
+                       WHERE e.dataset_id=%s AND e.recording_id ILIKE %s AND e.qc_status<>'fail'
+                       ORDER BY e.recording_id,e.processed_at DESC
                    )
                    SELECT l.recording_id,l.patient_id,l.modality,l.fs_original,l.fs_silver,l.duration_s,
                           l.qc_status,l.qc_flags,l.processing_version,l.run_id,l.silver_path,
@@ -346,8 +383,9 @@ def layer_records(layer: str, dataset_id: str, limit: int = 100, offset: int = 0
                            WHERE r.dataset_id=%s AND r.source_record_id=l.recording_id
                            ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri,
                           (SELECT g.gold_uri FROM catalog.gold_artifact g WHERE g.dataset_id=%s AND g.source_record_id=l.recording_id ORDER BY g.feature_version DESC LIMIT 1) gold_uri
-                   FROM latest l ORDER BY l.recording_id LIMIT %s OFFSET %s""",
-                (dataset_id, f"%{search}%", dataset_id, dataset_id, limit, offset),
+                   FROM latest l ORDER BY l.recording_id LIMIT %s OFFSET %s"""
+            rows = conn.execute(
+                latest_sql, (dataset_id, f"%{search}%", dataset_id, dataset_id, limit, offset),
             ).fetchall()
             records = []
             for row in rows:
@@ -431,11 +469,11 @@ def layer_file_path(layer: str, dataset_id: str, uri: str) -> Path:
             row = conn.execute("SELECT 1 FROM catalog.gold_artifact WHERE dataset_id=%s AND 'gold://'||dataset_id||'/'||(feature_schema->>'model_image_path')=%s LIMIT 1", (dataset_id, uri)).fetchone()
     if not row:
         raise ValueError("Artifact is not registered for this dataset")
-    root = (get_settings().silver_root if layer == "silver" else get_settings().gold_root).resolve()
-    dataset_root = (root / dataset_id).resolve(strict=True)
-    path = (dataset_root / relative).resolve(strict=True)
+    storage = make_layer_storage(get_settings(), layer)
+    uri = f"{layer}://{dataset_id}/{relative.as_posix()}"
+    path = storage.resolve(uri).resolve(strict=True)
     table_directory = layer == "silver" and path.name == "silver_records.parquet" and path.is_dir()
-    if not path.is_relative_to(dataset_root) or (not path.is_file() and not table_directory):
+    if not storage.contains_dataset(path, dataset_id) or (not path.is_file() and not table_directory):
         raise ValueError("Artifact path is outside its configured layer root")
     return path
 
@@ -480,11 +518,10 @@ def _catalog_file_path(dataset_id: str, uri: str) -> tuple[Path, str, str]:
         ).fetchone()
     if not row:
         raise ValueError("File is not registered for this dataset")
-    path = make_storage(get_settings()).path(uri)
-    root = get_settings().bronze_root.resolve()
-    resolved = path.resolve(strict=True)
-    if not resolved.is_relative_to(root):
-        raise ValueError("Preview path escapes the configured bronze directory")
+    storage = make_storage(get_settings())
+    resolved = storage.resolve(uri).resolve(strict=True)
+    if not storage.contains_dataset(resolved, dataset_id):
+        raise ValueError("Preview path escapes the configured bronze and fallback roots")
     if not resolved.is_file():
         raise ValueError("Catalog file is not a regular file")
     return resolved, row[0], row[1]
@@ -499,9 +536,12 @@ def signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
         match = re.fullmatch(r"case(?P<case>\d+)_(?P<tid>[^/]+)", record_id)
         if not match:
             raise ValueError("VitalDB record ID does not contain its case and track IDs")
-        trks_path = settings.bronze_root / "vitaldb" / "meta" / "trks.csv"
-        if not trks_path.is_file():
-            raise ValueError("VitalDB track manifest is missing at bronze/vitaldb/meta/trks.csv")
+        storage = make_storage(settings)
+        trks_uri = storage.uri("vitaldb", "meta/trks.csv")
+        try:
+            trks_path = storage.resolve(trks_uri)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError("Missing VitalDB track manifest in bucket and local Bronze storage") from exc
         with trks_path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
             track_rows = csv.DictReader(stream)
             vital_track = next(
@@ -513,8 +553,11 @@ def signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
             )
         if vital_track is None:
             raise ValueError(f"VitalDB track {match.group('tid')} for case {match.group('case')} is not listed as SNUADC/PLETH in trks.csv")
-        cases_path = settings.bronze_root / "vitaldb" / "meta" / "cases.csv"
-        if cases_path.is_file():
+        try:
+            cases_path = storage.resolve(storage.uri("vitaldb", "meta/cases.csv"))
+        except FileNotFoundError:
+            cases_path = None
+        if cases_path is not None:
             with cases_path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
                 case = next((item for item in csv.DictReader(stream)
                              if item.get("caseid") == match.group("case")), None)
@@ -533,15 +576,14 @@ def signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
     files = record_files(dataset_id, record_id)
     resolved: list[tuple[dict[str, Any], Path]] = []
     storage = make_storage(settings)
-    root = settings.bronze_root.resolve()
     for file in files:
         try:
-            path = storage.path(file["uri"]).resolve(strict=True)
-            if not path.is_relative_to(root) or not path.is_file():
-                raise ValueError("Catalog file is outside BRONZE_ROOT or is not a regular file")
+            path = storage.resolve(file["uri"]).resolve(strict=True)
+            if not storage.contains_dataset(path, dataset_id) or not path.is_file():
+                raise ValueError("Catalog file is outside configured Bronze and fallback roots")
         except (OSError, ValueError) as exc:
-            logger.warning("Skipping unavailable preview file for %s: %s", record_id, exc)
-            continue
+            logger.warning("Preview data is missing for %s/%s: %s", dataset_id, record_id, exc)
+            raise FileNotFoundError(f"Missing data for {dataset_id}/{record_id}: {exc}") from exc
         resolved.append((file, path))
     header_roles = ("ppg_header", "header", "ecg_header", "acc_header")
     header = next(
@@ -789,11 +831,25 @@ class Handler(BaseHTTPRequestHandler):
         allowed_origins = {
             "http://localhost:3000",
             "http://127.0.0.1:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
             "tauri://localhost",
             "http://tauri.localhost",
             "https://tauri.localhost",
         }
-        return origin if origin in allowed_origins else "null"
+        if origin in allowed_origins:
+            return origin
+        # A phone/tablet loading OHIF from the dashboard host's private LAN IP
+        # requests DICOM through Vite's proxy. Allow only local HTTP origins on
+        # the known frontend/viewer ports; never reflect arbitrary origins.
+        try:
+            parsed = urlsplit(origin)
+            address = ipaddress.ip_address(parsed.hostname or "")
+            if parsed.scheme == "http" and address.is_private and parsed.port in {3000, 5173}:
+                return origin
+        except ValueError:
+            pass
+        return "null"
 
     def _send_dicomweb(self, status: int, body: Any) -> None:
         self._send_bytes(status, json.dumps(body, separators=(",", ":")).encode(), "application/dicom+json; charset=utf-8")
@@ -897,7 +953,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/dicom-web/") or parsed.path == "/dicom-web":
             try:
                 self._handle_dicomweb(parsed)
-            except (PsycopgError, OSError, ValueError) as exc:
+            except (*CATALOG_ERRORS, OSError, ValueError) as exc:
                 logger.exception("Local DICOMweb image request failed")
                 self._send_dicomweb(500, {"error": str(exc)})
         elif parsed.path == "/api/health":
@@ -919,7 +975,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/overview":
             try:
                 payload = overview()
-            except (PsycopgError, ValueError, OSError) as exc:
+            except (*CATALOG_ERRORS, ValueError, OSError) as exc:
                 self._send(503, {"error": str(exc)})
             else:
                 self._send(200, payload)
@@ -938,7 +994,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, {"files": record_files(parts[2], parts[4])})
                 else:
                     self._send(404, {"error": "Not found"})
-            except (PsycopgError, OSError) as exc:
+            except (*CATALOG_ERRORS, OSError) as exc:
                 self._send(503, {"error": str(exc)})
             except (ValueError, IndexError) as exc:
                 self._send(400, {"error": str(exc)})
@@ -952,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, layer_records(parts[2], parts[4], limit, offset, search))
                 else:
                     self._send(404, {"error": "Not found"})
-            except (PsycopgError, OSError) as exc:
+            except (*CATALOG_ERRORS, OSError) as exc:
                 self._send(503, {"error": str(exc)})
             except (ValueError, IndexError) as exc:
                 self._send(400, {"error": str(exc)})
@@ -960,14 +1016,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 path = layer_file_path(query.get("layer", [""])[0], query.get("dataset", [""])[0], query.get("uri", [""])[0])
                 self._send_preview_file(path)
-            except (PsycopgError, OSError):
-                self._send(404, {"error": "Layer artifact is unavailable"})
+            except FileNotFoundError as exc:
+                self._send(404, {"error": str(exc), "missing_data": True})
+            except (*CATALOG_ERRORS, OSError) as exc:
+                self._send(404, {"error": f"Layer artifact is unavailable: {exc}"})
             except ValueError as exc:
                 self._send(400, {"error": str(exc)})
         elif parsed.path == "/api/preview/layer-signal":
             try:
                 self._send(200, layer_signal_preview(query.get("dataset", [""])[0], query.get("record", [""])[0]))
-            except (PsycopgError, OSError) as exc:
+            except (*CATALOG_ERRORS, OSError) as exc:
                 self._send(503, {"error": str(exc)})
             except (RuntimeError, ImportError) as exc:
                 self._send(503, {"error": str(exc)})
@@ -979,15 +1037,17 @@ class Handler(BaseHTTPRequestHandler):
                 uri = query.get("uri", [""])[0]
                 path, _, _ = _catalog_file_path(dataset_id, uri)
                 self._send_preview_file(path)
-            except (PsycopgError, OSError):
+            except FileNotFoundError as exc:
+                self._send(404, {"error": str(exc), "missing_data": True})
+            except (*CATALOG_ERRORS, OSError) as exc:
                 logger.exception("Dataset preview file lookup failed")
-                self._send(404, {"error": "Preview file is unavailable"})
+                self._send(404, {"error": f"Preview file is unavailable: {exc}"})
             except ValueError as exc:
                 self._send(400, {"error": str(exc)})
         elif parsed.path == "/api/preview/signal":
             try:
                 self._send(200, signal_preview(query.get("dataset", [""])[0], query.get("record", [""])[0]))
-            except (PsycopgError, OSError) as exc:
+            except (*CATALOG_ERRORS, OSError) as exc:
                 self._send(503, {"error": str(exc)})
             except (ValueError, ImportError) as exc:
                 self._send(422, {"error": str(exc)})

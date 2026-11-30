@@ -16,7 +16,10 @@ class CirCorSource(PhysioNetSource):
         super().prepare(ctx); self.patient_info = {}
         for _, rel in self.manifest:
             if Path(rel).name.lower() == "training_data.csv":
-                path = ctx.storage.ensure(ctx.storage.uri(self.info.dataset_id, rel)); response = ctx.client.get(f"https://physionet.org/files/{self.slug}/{self.version}/{rel}"); response.raise_for_status(); path.write_bytes(response.content)
+                uri = ctx.storage.uri(self.info.dataset_id, rel)
+                path = ctx.storage.path(uri)
+                if not path.is_file():
+                    path = ctx.storage.ensure(uri); response = ctx.client.get(f"https://physionet.org/files/{self.slug}/{self.version}/{rel}"); response.raise_for_status(); path.write_bytes(response.content)
                 with path.open(newline="", encoding="utf-8-sig", errors="replace") as f: rows = list(csv.DictReader(f))
                 if rows:
                     key = next((k for k in rows[0] if "patient" in k.lower() and "id" in k.lower()), next(iter(rows[0])))

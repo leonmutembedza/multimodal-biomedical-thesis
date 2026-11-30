@@ -26,12 +26,9 @@ dependencies = [
 [tool.uv]
 package = true
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/thesis_ingest"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src/thesis_ingest/migrations" = "thesis_ingest/migrations"
-"src/thesis_ingest/silver/rules" = "thesis_ingest/silver/rules"
+[tool.uv.build-backend]
+module-name = "thesis_ingest"
+module-root = "src"
 
 [project.scripts]
 multimodal-biomedical-pipeline = "thesis_ingest:main"

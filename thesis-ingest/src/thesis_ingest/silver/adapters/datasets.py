@@ -6,6 +6,7 @@ import csv
 import gzip
 import hashlib
 import itertools
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,8 @@ class PPGAdapter(DatasetAdapter):
             samples = wf_record.p_signal
             if samples is None:
                 raise ValueError(f"{record.record_id}: WFDB header did not decode physical samples")
-            selected = [(names[index] or f"channel_{index}", units[index] if index < len(units) else None, samples[:, index]) for index in matches[:1]]
+            timestamps = np.arange(len(samples), dtype=np.float64) / fs
+            selected = [(names[index] or f"channel_{index}", units[index] if index < len(units) else None, samples[:, index], timestamps) for index in matches[:1]]
             primary = next((file for file in record.files if file.role in {"ppg_waveform", "waveform"} and file.path.lower().endswith(".dat")), None)
         else:
             primary = next((file for file in record.files if file.role == "waveform" and file.path.lower().endswith(".csv")), None)
@@ -68,22 +70,32 @@ class PPGAdapter(DatasetAdapter):
             with opener(primary.path, "rt", encoding="utf-8-sig", errors="replace", newline="") as handle:
                 reader = csv.reader(handle)
                 names = next(reader, [])
-                rows = []
+                rows: list[tuple[float, float]] = []
                 for cells in reader:
                     if len(cells) < 2:
                         continue
                     try:
-                        rows.append((float(cells[0]), float(cells[1])))
-                    except ValueError:
+                        timestamp = float(cells[0])
+                    except (ValueError, IndexError):
                         continue
+                    if not math.isfinite(timestamp):
+                        continue
+                    try:
+                        value = float(cells[1])
+                    except (ValueError, IndexError):
+                        value = math.nan
+                    rows.append((timestamp, value))
             if not rows:
                 raise ValueError(f"{record.record_id}: VitalDB CSV has no numeric samples")
             times = np.asarray([row[0] for row in rows], dtype=np.float64)
             values = np.asarray([row[1] for row in rows], dtype=np.float64)
-            fs = float(record.attributes.get("sampling_rate_hz") or ((len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else 0))
+            time_diffs = np.diff(times)
+            positive_diffs = time_diffs[np.isfinite(time_diffs) & (time_diffs > 0)]
+            median_dt = float(np.median(positive_diffs)) if positive_diffs.size else 0.0
+            fs = float(record.attributes.get("sampling_rate_hz") or (1.0 / median_dt if median_dt > 0 else 0))
             if fs <= 0:
                 raise ValueError(f"{record.record_id}: could not infer VitalDB sampling rate")
-            selected = [(names[1] if len(names) > 1 else self.target_name, "", values)]
+            selected = [(names[1] if len(names) > 1 else self.target_name, "", values, times)]
         if primary is None:
             primary = next((file for file in record.files if file.role in {"ppg_waveform", "waveform"}), header)
         if primary is None:
@@ -91,37 +103,60 @@ class PPGAdapter(DatasetAdapter):
         entities = []
         dq = []
         breath_annotations = _bidmc_breath_annotations(record, fs) if record.dataset_id == "bidmc" else []
-        for channel, units, values in selected:
+        for channel, units, values, timestamps in selected:
             source_gap_fraction = float(np.count_nonzero(~np.isfinite(values)) / max(len(values), 1))
-            for segment_index, (signal, fs_out, metrics) in enumerate(preprocess_signal(
-                values, fs, "ppg", float(params.get("low_hz", 0.5)), float(params.get("high_hz", 8.0)),
-                params.get("target_fs"), float(params.get("min_segment_s", 1.0)),
-            )):
-                metrics["source_gap_fraction"] = source_gap_fraction
-                entity_id = hashlib.sha256(f"{record.dataset_id}:{primary.file_id}:{params['processing_version']}:{channel}:{segment_index}".encode()).hexdigest()
-                entities.append(SilverEntity(
-                    signal_id=entity_id, dataset_id=record.dataset_id, modality="ppg",
-                    patient_id=record.patient_id, recording_id=record.record_id,
-                    fs_original=fs, fs_silver=fs_out, n_samples=len(signal), duration_s=len(signal) / fs_out,
-                    channel_name=channel, units=units or None, signal=signal.astype(float).tolist(),
-                    bronze_file_id=primary.file_id, bronze_sha256=primary.sha256,
-                    run_id=context["run_id"], processing_version=params["processing_version"],
-                    params_hash=context["params_hash"], processed_at=context["processed_at"],
-                    metadata={**record_attributes, **record.subject_attributes}, metrics=metrics,
-                ))
-                dq.extend(_results(entity_id, metrics))
-                dq.append(DQResult(entity_id, "record_transform", "validity", "error", True, "ok"))
-                if record.dataset_id == "bidmc":
-                    dq.append(DQResult(entity_id, "breath_annotations_present", "completeness", "warn",
-                                       bool(breath_annotations), len(breath_annotations)))
-                if record.dataset_id == "butppg":
-                    quality_label = record.attributes.get("quality_label")
-                    dq.append(DQResult(entity_id, "source_quality_label", "completeness", "warn",
-                                       quality_label in (0, 1, "0", "1"), quality_label))
-                elif record.dataset_id == "vitaldb":
-                    clinical = record.attributes.get("subject_info", record.subject_attributes)
-                    dq.append(DQResult(entity_id, "clinical_attributes_present", "completeness", "warn",
-                                       bool(clinical), sorted(clinical) if isinstance(clinical, dict) else None))
+            if len(timestamps) != len(values):
+                raise ValueError(f"{record.record_id}/{channel}: timestamps and samples have different lengths")
+            finite_diffs = np.diff(timestamps)
+            positive_diffs = finite_diffs[np.isfinite(finite_diffs) & (finite_diffs > 0)]
+            expected_dt = float(np.median(positive_diffs)) if positive_diffs.size else 1.0 / fs
+            break_before = np.zeros(len(values), dtype=bool)
+            if len(values) > 1:
+                valid_sample = np.isfinite(values)
+                break_before[1:] = (
+                    ~np.isfinite(finite_diffs) | (finite_diffs <= 0)
+                    | (finite_diffs > expected_dt * 1.5)
+                    | (valid_sample[1:] != valid_sample[:-1])
+                )
+            boundaries = np.flatnonzero(break_before)
+            time_ranges = np.r_[0, boundaries, len(values)]
+            segment_index = 0
+            for range_start, range_end in itertools.pairwise(time_ranges):
+                if range_end <= range_start:
+                    continue
+                for signal, fs_out, metrics in preprocess_signal(
+                    values[range_start:range_end], fs, "ppg", float(params.get("low_hz", 0.5)), float(params.get("high_hz", 8.0)),
+                    params.get("target_fs"), float(params.get("min_segment_s", 1.0)),
+                ):
+                    metrics["source_gap_fraction"] = source_gap_fraction
+                    segment_offset_s = float(timestamps[range_start]) if range_start < len(timestamps) else 0.0
+                    metrics["segment_start_s"] = segment_offset_s
+                    metrics["timestamp_jitter_s"] = float(np.std(positive_diffs - expected_dt)) if positive_diffs.size else 0.0
+                    entity_id = hashlib.sha256(f"{record.dataset_id}:{primary.file_id}:{params['processing_version']}:{channel}:{segment_index}".encode()).hexdigest()
+                    entities.append(SilverEntity(
+                        signal_id=entity_id, dataset_id=record.dataset_id, modality="ppg",
+                        patient_id=record.patient_id, recording_id=record.record_id,
+                        fs_original=fs, fs_silver=fs_out, n_samples=len(signal), duration_s=len(signal) / fs_out,
+                        channel_name=channel, units=units or None, signal=signal.astype(float).tolist(),
+                        bronze_file_id=primary.file_id, bronze_sha256=primary.sha256,
+                        run_id=context["run_id"], processing_version=params["processing_version"],
+                        params_hash=context["params_hash"], processed_at=context["processed_at"],
+                        metadata={**record_attributes, **record.subject_attributes}, metrics=metrics,
+                    ))
+                    dq.extend(_results(entity_id, metrics))
+                    dq.append(DQResult(entity_id, "record_transform", "validity", "error", True, "ok"))
+                    if record.dataset_id == "bidmc":
+                        dq.append(DQResult(entity_id, "breath_annotations_present", "completeness", "warn",
+                                           bool(breath_annotations), len(breath_annotations)))
+                    if record.dataset_id == "butppg":
+                        quality_label = record.attributes.get("quality_label")
+                        dq.append(DQResult(entity_id, "source_quality_label", "completeness", "warn",
+                                           quality_label in (0, 1, "0", "1"), quality_label))
+                    elif record.dataset_id == "vitaldb":
+                        clinical = record.attributes.get("subject_info", record.subject_attributes)
+                        dq.append(DQResult(entity_id, "clinical_attributes_present", "completeness", "warn",
+                                           bool(clinical), sorted(clinical) if isinstance(clinical, dict) else None))
+                    segment_index += 1
         if not entities:
             raise ValueError(f"{record.record_id}: no continuous PPG segment meets minimum duration")
         flags = list(dict.fromkeys(result.rule_id for result in dq if not result.passed and result.severity == "warn"))
@@ -176,31 +211,78 @@ class AudioAdapter(DatasetAdapter):
         if source is None:
             raise FileNotFoundError(f"{record.dataset_id}/{record.record_id}: audio file is missing")
         samples, fs = sf.read(source.path, dtype="float32", always_2d=True)
+        if not len(samples) or fs <= 0:
+            raise ValueError(f"{record.dataset_id}/{record.record_id}: audio is empty or has an invalid sampling rate")
+        source_subtype = sf.info(source.path).subtype
         target_fs = params.get("target_fs", self.target_fs_default)
-        signal, fs_out, metrics = preprocess_audio(samples, float(fs), target_fs,
-            float(params.get("low_hz", 25 if self.dataset_id == "circor" else 50)),
-            float(params.get("high_hz", 400 if self.dataset_id == "circor" else 1800)))
-        entity_id = hashlib.sha256(f"{record.dataset_id}:{source.file_id}:{params['processing_version']}:audio".encode()).hexdigest()
-        entity = SilverEntity(
-            signal_id=entity_id, dataset_id=record.dataset_id, modality="audio", patient_id=record.patient_id,
-            recording_id=record.record_id, fs_original=float(fs), fs_silver=fs_out, n_samples=len(signal),
-            duration_s=len(signal) / fs_out, channel_name="mono", units="normalized_float",
-            signal=signal.astype(float).tolist(), bronze_file_id=source.file_id, bronze_sha256=source.sha256,
-            run_id=context["run_id"], processing_version=params["processing_version"],
-            params_hash=context["params_hash"], processed_at=context["processed_at"],
-            metadata={**record.attributes, **record.subject_attributes}, metrics=metrics,
-        )
         annotations, attr_rows = _audio_metadata(record, source.path)
-        dq = [
-            DQResult(entity_id, "record_transform", "validity", "error", True, "ok"),
-            DQResult(entity_id, "audio_nonempty", "completeness", "error", len(signal) > 0, len(signal)),
-            DQResult(entity_id, "audio_not_clipped", "validity", "warn", metrics["peak_before_normalize"] < 1.0, metrics["peak_before_normalize"]),
-            DQResult(entity_id, "sampling_rate_positive", "validity", "error", fs > 0, fs),
-            DQResult(entity_id, "no_missing_samples", "completeness", "warn", metrics["nonfinite_samples"] == 0, metrics["nonfinite_samples"]),
-        ]
+        source_duration = len(samples) / float(fs)
+        target_high = params.get("high_hz")
+        target_low = params.get("low_hz")
+        nonfinite_count = int(samples.size - np.count_nonzero(np.isfinite(samples)))
+        clip_threshold = float(np.finfo(np.float32).max)
+        if sf.info(source.path).subtype.startswith("PCM_"):
+            clip_threshold = 0.999
+        clipped_count = int(np.count_nonzero(np.isfinite(samples) & (np.abs(samples) >= clip_threshold)))
+        entities: list[SilverEntity] = []
+        dq: list[DQResult] = []
+        min_segment = max(1, int(float(fs) * float(params.get("min_segment_s", 0.05))))
+        for channel_index in range(samples.shape[1]):
+            channel = np.asarray(samples[:, channel_index], dtype=np.float64)
+            finite = np.isfinite(channel)
+            changes = np.diff(np.r_[False, finite, False].astype(np.int8))
+            starts = np.flatnonzero(changes == 1)
+            ends = np.flatnonzero(changes == -1)
+            for segment_index, (start, end) in enumerate(zip(starts, ends)):
+                if end - start < min_segment:
+                    continue
+                signal, fs_out, metrics = preprocess_audio(
+                    channel[start:end], float(fs), target_fs,
+                    float(target_low) if target_low is not None else None,
+                    float(target_high) if target_high is not None else None,
+                    bool(params.get("peak_normalize", False)),
+                )
+                values = signal[:, 0]
+                entity_id = hashlib.sha256(
+                    f"{record.dataset_id}:{source.file_id}:{params['processing_version']}:audio:{channel_index}:{start}:{segment_index}".encode()
+                ).hexdigest()
+                metrics.update({
+                    "source_channel_index": channel_index,
+                    "source_channel_count": int(samples.shape[1]),
+                    "segment_start_s": float(start / fs),
+                    "source_nonfinite_samples": nonfinite_count,
+                    "source_clipped_sample_fraction": clipped_count / max(samples.size, 1),
+                    "source_subtype": source_subtype,
+                    "transform_profile": {
+                        "target_sampling_rate_hz": target_fs,
+                        "bandpass_low_hz": target_low,
+                        "bandpass_high_hz": target_high,
+                        "peak_normalize": bool(params.get("peak_normalize", False)),
+                    },
+                })
+                entity = SilverEntity(
+                    signal_id=entity_id, dataset_id=record.dataset_id, modality="audio", patient_id=record.patient_id,
+                    recording_id=record.record_id, fs_original=float(fs), fs_silver=fs_out, n_samples=len(values),
+                    duration_s=len(values) / fs_out, channel_name=f"channel_{channel_index + 1}", units=f"source_{source_subtype.lower()}",
+                    signal=values.astype(float).tolist(), bronze_file_id=source.file_id, bronze_sha256=source.sha256,
+                    run_id=context["run_id"], processing_version=params["processing_version"],
+                    params_hash=context["params_hash"], processed_at=context["processed_at"],
+                    metadata={**record.attributes, **record.subject_attributes}, metrics=metrics,
+                )
+                entities.append(entity)
+                dq.extend([
+                    DQResult(entity_id, "record_transform", "validity", "error", True, "ok"),
+                    DQResult(entity_id, "audio_nonempty", "completeness", "error", len(values) > 0, len(values)),
+                    DQResult(entity_id, "audio_not_clipped", "validity", "warn", clipped_count == 0, clipped_count),
+                    DQResult(entity_id, "sampling_rate_positive", "validity", "error", fs > 0, fs),
+                    DQResult(entity_id, "no_missing_samples", "completeness", "warn", nonfinite_count == 0, nonfinite_count),
+                ])
+        if not entities:
+            raise ValueError(f"{record.dataset_id}/{record.record_id}: no finite audio segment meets the minimum duration")
+        entity_id = entities[0].signal_id or ""
         quarantine = []
         if self.dataset_id == "icbhi":
-            valid_annotations = all(float(row["start_s"]) >= 0 and float(row["end_s"]) <= entity.duration_s for row in annotations)
+            valid_annotations = all(float(row["start_s"]) >= 0 and float(row["end_s"]) <= source_duration for row in annotations)
             diagnosis = record.attributes.get("diagnosis", record.subject_attributes.get("diagnosis"))
             dq.extend([
                 DQResult(entity_id, "annotation_present", "completeness", "error", bool(annotations), len(annotations)),
@@ -221,6 +303,7 @@ class AudioAdapter(DatasetAdapter):
                 parsed_header = parse_wfdb_header(header)
                 header_match = (int(parsed_header.get("n_samples", -1)) == len(samples)
                                 and np.isclose(float(parsed_header["sampling_rate_hz"]), float(fs)))
+            entity_id = entities[0].signal_id or "" if entities else ""
             dq.append(DQResult(entity_id, "header_matches_audio", "consistency", "warn",
                                header_match is not False, "header_not_published" if header_match is None else header_match))
             ordered = all(
@@ -238,7 +321,7 @@ class AudioAdapter(DatasetAdapter):
             dq.append(DQResult(entity_id, "segmentation_present", "completeness", "error", bool(annotations), len(annotations)))
             attrs_present = bool(record.subject_attributes or record.attributes.get("subject_info"))
             dq.append(DQResult(entity_id, "patient_attributes_present", "completeness", "warn", attrs_present, attrs_present))
-        return EntityResult([entity], dq, quarantine_reason=quarantine, attributes=attr_rows, annotations=annotations,
+        return EntityResult(entities, dq, quarantine_reason=quarantine, attributes=attr_rows, annotations=annotations,
                             bronze_file_id=source.file_id, recording_id=record.record_id)
 
 
@@ -278,8 +361,7 @@ class NIHChestXray14Adapter(DatasetAdapter):
             raise FileNotFoundError(f"{record.record_id}: PNG image is missing")
         with Image.open(source.path) as image:
             original_mode, original_width, original_height = image.mode, image.width, image.height
-            pixels = np.asarray(image)
-        gray, metrics = standardize_grayscale(pixels)
+            gray, metrics = standardize_grayscale(image)
         entity = self.image_entity(record, source, context["run_id"], params["processing_version"], context["params_hash"], context["processed_at"], gray, metrics)
         import os
         from pathlib import Path
@@ -287,10 +369,13 @@ class NIHChestXray14Adapter(DatasetAdapter):
         staged_image = Path(context["staging_root"]) / relative
         staged_image.parent.mkdir(parents=True, exist_ok=True)
         temporary = staged_image.with_suffix(".png.part")
-        Image.fromarray(gray, mode="L").save(temporary, format="PNG", optimize=True)
+        Image.fromarray(gray).save(temporary, format="PNG", optimize=True)
         os.replace(temporary, staged_image)
         entity.silver_path = context["silver_uri_prefix"].rstrip("/") + "/" + relative.as_posix()
-        entity.metadata.update({"original_mode": original_mode, "original_width": original_width, "original_height": original_height})
+        entity.metadata.update({"original_mode": original_mode, "original_width": original_width,
+                                "original_height": original_height,
+                                "intensity_mapping": metrics["intensity_mapping"],
+                                "source_dtype": metrics["source_dtype"]})
         if metrics["blank_or_constant"]:
             entity.qc_status = "warn"
             entity.qc_flags = ["image_near_constant"]

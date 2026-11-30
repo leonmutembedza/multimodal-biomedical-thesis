@@ -24,33 +24,24 @@ def validate_spark_driver_host(host: str) -> str:
     return value
 
 
-def _silver_worker(job: dict[str, Any]) -> dict[str, Any]:
-    from pathlib import Path
-
-    from thesis_ingest.processing.modalities import process_silver_record
-
-    try:
-        result = process_silver_record(
-            job["dataset"], job["record_id"], job["modality"],
-            [(role, Path(path)) for role, path in job["files"]],
-            Path(job["silver_root"]), job["version"],
-        )
-        return {"record_id": job["record_id"], "result": result}
-    except Exception as exc:  # noqa: BLE001 -- isolate record failures for the driver
-        return {"record_id": job["record_id"], "error": repr(exc)}
-
-
 def _gold_worker(job: dict[str, Any]) -> dict[str, Any]:
     from pathlib import Path
 
-    from thesis_ingest.processing.modalities import build_gold_record
+    from thesis_ingest.gold.records import build_gold_record
     from thesis_ingest.processing.splits import subject_split
 
     try:
+        metadata = job["metadata"]
+        artifact = metadata.get("artifact_path")
+        silver_roots = [Path(path) for path in job.get("silver_roots", [job["silver_root"]])]
+        silver_root = next((root for root in silver_roots if artifact and (root / job["dataset"] / artifact).is_file()), None)
+        if silver_root is None:
+            tried = [str(root / job["dataset"] / str(artifact)) for root in silver_roots]
+            raise FileNotFoundError(f"Missing data for {job['dataset']}/{job['record_id']} Silver artifact; checked bucket and local paths: {', '.join(tried)}")
         result = build_gold_record(
             job["dataset"], job["record_id"], job["modality"],
-            Path(job["silver_root"]), Path(job["gold_root"]),
-            job["metadata"], job["attrs"], job["subject_id"], job["version"],
+            silver_root, Path(job["gold_root"]),
+            metadata, job["attrs"], job["subject_id"], job["version"],
         )
         result.update({
             "dataset_id": job["dataset"],
@@ -70,6 +61,8 @@ def run_spark_jobs(
     """Run picklable record jobs on Spark; workers require shared data paths."""
     if not jobs:
         return []
+    if stage != "gold":
+        raise ValueError("record-level Spark jobs are Gold-only; Silver uses SparkBackend")
     master = validate_spark_master(master)
     if master.startswith("spark://"):
         driver_host = validate_spark_driver_host(driver_host)
@@ -93,7 +86,6 @@ def run_spark_jobs(
     session = builder.getOrCreate()
     try:
         partitions = max(1, min(len(jobs), session.sparkContext.defaultParallelism))
-        worker = _silver_worker if stage == "silver" else _gold_worker
-        return session.sparkContext.parallelize(jobs, partitions).map(worker).collect()
+        return session.sparkContext.parallelize(jobs, partitions).map(_gold_worker).collect()
     finally:
         session.stop()

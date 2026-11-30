@@ -36,36 +36,54 @@ class NIHCXR14Source(Source):
     info = DatasetInfo("nih_cxr14", "NIH ChestX-ray14", "image", "https://nihcc.app.box.com/v/ChestXray-NIHCC", "2017", "No restrictions; attribution to NIH Clinical Center required", citation="Wang et al., ChestX-ray8, CVPR 2017", notes="Box archives; no GCS")
 
     def prepare(self, ctx: IngestContext):
-        root = ctx.storage.dataset_dir("nih_cxr14"); meta = root / "Data_Entry_2017_v2020.csv"; root.mkdir(parents=True, exist_ok=True)
-        if not meta.exists():
+        root = ctx.storage.dataset_dir("nih_cxr14"); root.mkdir(parents=True, exist_ok=True)
+        meta_uri = ctx.storage.uri("nih_cxr14", "Data_Entry_2017_v2020.csv")
+        meta = ctx.storage.path(meta_uri)
+        if not meta.is_file():
+            meta = ctx.storage.ensure(meta_uri)
             response = ctx.client.get(LABEL_URL); response.raise_for_status(); meta.write_bytes(response.content)
         if "Image Index" not in meta.open(encoding="utf-8-sig", errors="replace").readline():
             meta.unlink(missing_ok=True); raise RuntimeError("NIH labels are invalid; manually place Data_Entry_2017_v2020.csv in bronze/nih_cxr14")
         archives, images = root / "_archives", root / "images"; archives.mkdir(exist_ok=True); images.mkdir(exist_ok=True)
         for number in range(1, min(ctx.settings.nih_archives, 12) + 1):
-            marker = archives / f"images_{number:02d}.extracted"
-            if marker.exists(): continue
-            name, expected = ARCHIVES[number]; archive = archives / f"images_{number:02d}.tar.gz"
-            if not archive.exists():
-                download(ctx.client, ctx.storage, "nih_cxr14", FilePlan(f"_archives/images_{number:02d}.tar.gz", ARCHIVE_URL + name, md5=expected, role="archive"))
+            marker_rel = f"_archives/images_{number:02d}.extracted"
+            marker = ctx.storage.path(ctx.storage.uri("nih_cxr14", marker_rel))
+            if marker.is_file(): continue
+            name, expected = ARCHIVES[number]
+            archive_rel = f"_archives/images_{number:02d}.tar.gz"
+            archive_uri = ctx.storage.uri("nih_cxr14", archive_rel)
+            archive = ctx.storage.path(archive_uri)
+            if not archive.is_file():
+                download(ctx.client, ctx.storage, "nih_cxr14", FilePlan(archive_rel, ARCHIVE_URL + name, md5=expected, role="archive"))
+                archive = ctx.storage.resolve(archive_uri)
             count = 0
             with tarfile.open(archive, "r:gz") as tar:
                 for member in tar:
                     if member.isfile() and member.name.lower().endswith(".png"):
-                        source = tar.extractfile(member); dest = images / Path(member.name).name
-                        if source: dest.with_suffix(dest.suffix + ".part").write_bytes(source.read()); dest.with_suffix(dest.suffix + ".part").replace(dest); count += 1
+                        image_rel = f"images/{Path(member.name).name}"
+                        image_uri = ctx.storage.uri("nih_cxr14", image_rel)
+                        dest = ctx.storage.path(image_uri)
+                        if dest.is_file():
+                            count += 1
+                            continue
+                        dest = ctx.storage.ensure(image_uri)
+                        source = tar.extractfile(member)
+                        if source:
+                            part = dest.with_suffix(dest.suffix + ".part")
+                            part.write_bytes(source.read()); part.replace(dest); count += 1
+            marker = ctx.storage.ensure(ctx.storage.uri("nih_cxr14", marker_rel))
             marker.write_text(str(count), encoding="utf-8")
             if not ctx.settings.nih_keep_archives: archive.unlink(missing_ok=True)
         self.root = root; self.labels = {r.get("Image Index", ""): r for r in csv.DictReader(meta.open(encoding="utf-8-sig", newline=""))}
         self.splits = {}
         self.bounding_boxes = {}
-        entries = sorted(path for path in root.iterdir() if path.is_file())
-        split_files = [path for path in entries if "train_val_list" in path.name.lower() or path.name.lower() == "test_list.txt"]
-        for path in split_files:
+        entries = ctx.storage.dataset_files("nih_cxr14")
+        split_files = [(rel, path) for rel, path in entries if "/" not in rel and ("train_val_list" in path.name.lower() or path.name.lower() == "test_list.txt")]
+        for _, path in split_files:
             label = "test" if "test" in path.name.lower() else "train_val"
             self.splits.update({Path(line.strip()).name: label for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines() if line.strip()})
-        bbox_files = [path for path in entries if "bbox" in path.name.lower() and path.suffix.lower() == ".csv"]
-        for path in bbox_files:
+        bbox_files = [(rel, path) for rel, path in entries if "/" not in rel and "bbox" in path.name.lower() and path.suffix.lower() == ".csv"]
+        for _, path in bbox_files:
             with path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
                 for row in csv.DictReader(stream):
                     name = row.get("Image Index") or row.get("image") or row.get("image_index")
@@ -78,14 +96,15 @@ class NIHCXR14Source(Source):
 
     def plan(self, ctx):
         metadata = [FilePlan("Data_Entry_2017_v2020.csv", None, role="label")]
-        for path in sorted(self.root.iterdir()):
-            if path.is_file() and path.name != "Data_Entry_2017_v2020.csv" and (
+        entries = ctx.storage.dataset_files("nih_cxr14")
+        for rel_path, path in entries:
+            if "/" not in rel_path and path.name != "Data_Entry_2017_v2020.csv" and (
                 "train_val_list" in path.name.lower() or "test_list" in path.name.lower()
                 or "bbox" in path.name.lower()
             ):
-                metadata.append(FilePlan(path.relative_to(self.root).as_posix(), None, role="metadata"))
+                metadata.append(FilePlan(rel_path, None, role="metadata"))
         yield RecordPlan("_metadata", None, metadata, "csv", modality="image")
-        for image in sorted((self.root / "images").glob("*.png")):
+        for rel_path, image in ((rel, path) for rel, path in entries if rel.startswith("images/") and path.suffix.lower() == ".png"):
             row = self.labels.get(image.name, {})
             findings = row.get("Finding Labels", "").split("|") if row else []
             attrs = {
@@ -103,7 +122,7 @@ class NIHCXR14Source(Source):
                 "split": self.splits.get(image.name),
                 "bounding_boxes": self.bounding_boxes.get(image.name, []),
             }
-            yield RecordPlan(image.stem, row.get("Patient ID"), [FilePlan(f"images/{image.name}", None, role="image")], "png", attrs, "image")
+            yield RecordPlan(image.stem, row.get("Patient ID"), [FilePlan(rel_path, None, role="image")], "png", attrs, "image")
 
     def enrich(self, plan, paths):
         image = next(iter(paths.values()), None)

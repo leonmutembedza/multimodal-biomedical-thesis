@@ -28,9 +28,7 @@ def run_ingest(source: Source, ctx, repo, limit=None, workers=None, prepared=Fal
             if file_plan.url:
                 results.append(download(ctx.client, ctx.storage, source.info.dataset_id, file_plan))
             else:
-                path = ctx.storage.path(ctx.storage.uri(source.info.dataset_id, file_plan.rel_path))
-                if not path.exists():
-                    raise FileNotFoundError(path)
+                path = ctx.storage.resolve(ctx.storage.uri(source.info.dataset_id, file_plan.rel_path))
                 results.append(FileResult(file_plan, path, path.stat().st_size, sha256(path), None, True))
         paths = {r.plan.rel_path: r.path for r in results}; source.enrich(plan, paths)
         attrs = dict(plan.attrs); stats = attrs.pop("_stats", {})

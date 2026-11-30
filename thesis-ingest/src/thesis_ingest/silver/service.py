@@ -15,15 +15,18 @@ from typing import Any
 
 import yaml
 
+from thesis_ingest.catalog.db import connect
+from thesis_ingest.catalog.repository import CatalogRepository
 from thesis_ingest.config import get_settings
 from thesis_ingest.silver.adapters.registry import definitions, make_adapter
 from thesis_ingest.silver.backends import LocalBackend, SparkBackend
+from thesis_ingest.silver.bridge import materialize_gold_inputs
 from thesis_ingest.silver.catalog import SilverCatalog
 from thesis_ingest.silver.dq import DQEngine
 from thesis_ingest.silver.models import BronzeFileRef, BronzeRecord, SilverRunSummary
 from thesis_ingest.silver.safety import safe_error
 from thesis_ingest.silver.writers import LocalParquetWriter
-from thesis_ingest.storage import make_storage
+from thesis_ingest.storage import make_storage, preferred_root
 
 logger = logging.getLogger(__name__)
 
@@ -51,14 +54,19 @@ def _params(dataset_id: str, version: str) -> dict[str, Any]:
     return params
 
 
-def _path_for_uri(uri: str, dataset_id: str, mode: str, spark_master: str | None = None) -> str:
+def _paths_for_uri(uri: str, dataset_id: str, mode: str, spark_master: str | None = None) -> tuple[str, ...]:
     settings = get_settings()
     if mode == "local" or (spark_master or settings.spark_master).startswith("local"):
-        return str(make_storage(settings).path(uri))
-    if not settings.bronze_spark_root:
-        raise RuntimeError("Remote Spark requires BRONZE_SPARK_ROOT reachable from every worker")
+        return tuple(str(path) for path in make_storage(settings).paths(uri))
     rel = uri.removeprefix(f"bronze://{dataset_id}/")
-    return posixpath.join(settings.bronze_spark_root.rstrip("/"), dataset_id, rel)
+    primary = settings.bronze_spark_root or str(preferred_root(settings, "bronze"))
+    fallback = settings.local_bronze_spark_root or str(settings.local_bronze_root)
+    if primary.startswith("gs://") or fallback.startswith("gs://"):
+        raise RuntimeError("Spark Python transforms need filesystem paths; mount GCS with Cloud Storage FUSE on every worker and set BRONZE_SPARK_ROOT to that mount")
+    return tuple(dict.fromkeys((
+        posixpath.join(primary.rstrip("/"), dataset_id, rel),
+        posixpath.join(fallback.rstrip("/"), dataset_id, rel),
+    )))
 
 
 def _records(dataset_id: str, mode: str, rows: list[tuple], spark_master: str | None = None) -> list[BronzeRecord]:
@@ -70,8 +78,8 @@ def _records(dataset_id: str, mode: str, rows: list[tuple], spark_master: str | 
             "modality": modality, "attributes": attrs if isinstance(attrs, dict) else {},
             "subject_attributes": subject_attrs if isinstance(subject_attrs, dict) else {}, "files": [],
         })
-        item["files"].append(BronzeFileRef(str(file_id), uri, checksum, role,
-                                            _path_for_uri(uri, dataset_id, mode, spark_master)))
+        paths = _paths_for_uri(uri, dataset_id, mode, spark_master)
+        item["files"].append(BronzeFileRef(str(file_id), uri, checksum, role, paths[0], paths[1:]))
     return [BronzeRecord(**{**item, "files": tuple(item["files"])}) for item in grouped.values()]
 
 
@@ -80,10 +88,27 @@ def _primary_file(record: BronzeRecord):
     return next((file for file in record.files if file.role in roles), record.files[0] if record.files else None)
 
 
+def _register_gold_inputs(dataset_id: str, version: str, rows: list[dict[str, Any]],
+                          expected: int, quarantined: int, silver_run_id: str) -> None:
+    if not rows:
+        return
+    with connect(get_settings().catalog_dsn) as conn:
+        repository = CatalogRepository(conn)
+        run_id = repository.start_processing(dataset_id, "silver", version)
+        try:
+            repository.save_silver_manifest(run_id, dataset_id, version, rows)
+            status = "succeeded" if not quarantined else "partial"
+            repository.finish_processing(run_id, status, expected, len(rows), quarantined,
+                                         f"Silver entity bridge for run {silver_run_id}")
+        except Exception as exc:
+            repository.finish_processing(run_id, "failed", expected, 0, quarantined, repr(exc))
+            raise
+
+
 def run_silver_pipeline(
     dataset_id: str,
     execution_mode: str | None = None,
-    processing_version: str = "v2",
+    processing_version: str = "v3",
     workers: int | None = None,
     limit: int | None = None,
     dry_run: bool = False,
@@ -98,11 +123,15 @@ def run_silver_pipeline(
     if mode not in {"local", "spark"}:
         raise ValueError("execution_mode must be 'local' or 'spark'")
     adapter = make_adapter(dataset_id)
+    silver_root = preferred_root(settings, "silver")
+    effective_spark_master = spark_master or settings.spark_master
+    spark_root = settings.silver_spark_root or str(silver_root)
+    if mode == "spark" and not effective_spark_master.startswith("local") and spark_root.startswith("gs://"):
+        raise RuntimeError("Spark Python transforms need a filesystem path; set SILVER_SPARK_ROOT to a Cloud Storage FUSE mount shared by all workers")
     if not processing_version or any(char in processing_version for char in "/\\") or ".." in processing_version:
         raise ValueError("processing_version must be a path-safe identifier")
     config = _dataset_config(dataset_id)
     params = _params(dataset_id, processing_version)
-    effective_spark_master = spark_master or settings.spark_master
     definition_hash_input = {"processing": params, "definition": config}
     params_hash = hashlib.sha256(json.dumps(definition_hash_input, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     with SilverCatalog.open() as conn:
@@ -110,6 +139,7 @@ def run_silver_pipeline(
         rows = catalog.bronze_rows(dataset_id)
         processed = catalog.processed_bronze_file_ids(dataset_id, processing_version)
     records = adapter.discover(_records(dataset_id, mode, rows, effective_spark_master))
+    source_records = {record.record_id: record for record in records}
     candidates = [record for record in records if (_primary_file(record) is None or _primary_file(record).file_id not in processed)]
     if limit is not None:
         candidates = candidates[:max(0, limit)]
@@ -121,9 +151,8 @@ def run_silver_pipeline(
     with SilverCatalog.open() as conn:
         catalog = SilverCatalog(conn)
         run_id = catalog.start_run(dataset_id, mode, processing_version, params_hash)
-    spark_root = settings.silver_spark_root or str(settings.silver_root)
     staging_root = (Path(posixpath.join(spark_root.rstrip("/"), "_staging", dataset_id, run_id))
-                    if mode == "spark" else settings.silver_root / "_staging" / dataset_id / run_id)
+                    if mode == "spark" else silver_root / "_staging" / dataset_id / run_id)
     silver_uri_prefix = f"silver://{dataset_id}/tables/versions/{processing_version}/runs/{run_id}"
     context = {
         "run_id": run_id, "params_hash": params_hash, "processed_at": run_at,
@@ -134,14 +163,16 @@ def run_silver_pipeline(
     dq = DQEngine()
     spark_backend = None
     try:
+        promoted_root = silver_root
         if mode == "local":
             backend = LocalBackend(workers or settings.silver_workers)
             results = backend.run(candidates, dataset_id, params, context, dq)
             accepted = [entity for result in results if not result.quarantine_reason for entity in result.entities]
-            writer = LocalParquetWriter(settings.silver_root)
+            writer = LocalParquetWriter(silver_root)
             stage = writer.stage(dataset_id, run_id, accepted, results)
         else:
-            spark_root = settings.silver_spark_root or str(settings.silver_root)
+            spark_root = settings.silver_spark_root or str(silver_root)
+            promoted_root = Path(spark_root)
             spark_backend = SparkBackend(effective_spark_master,
                 spark_partitions or settings.spark_partitions,
                 spark_executors or settings.spark_executors, spark_driver_host)
@@ -160,6 +191,11 @@ def run_silver_pipeline(
                 writer.promote(stage, dataset_id, processing_version, run_id)
             else:
                 writer.promote(spark_backend.spark, stage, dataset_id, processing_version, run_id)
+            gold_inputs = materialize_gold_inputs(
+                results, dataset_id, promoted_root, processing_version, run_id, source_records,
+            )
+            _register_gold_inputs(dataset_id, processing_version, gold_inputs,
+                                  len(candidates), quarantine_count, run_id)
         dq_summary = dq.summarize(results)
         status = "quality_rejected" if not promoted else "partial" if quarantine_count else "succeeded"
         with SilverCatalog.open() as conn:

@@ -1,12 +1,28 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: { '@': fileURLToPath(new URL('./src/lovable', import.meta.url)) },
+  },
   server: {
-    host: '127.0.0.1',
+    // Listen on all host interfaces so phones/tablets on the same LAN can open
+    // the dashboard. The API itself remains loopback-only behind this proxy.
+    host: '0.0.0.0',
     port: 5173,
     watch: { ignored: ['**/src-tauri/target/**', '**/.git/**'] },
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+      '/dicom-web': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+    },
   },
 });

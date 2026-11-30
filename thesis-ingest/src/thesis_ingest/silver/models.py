@@ -21,6 +21,7 @@ class BronzeFileRef:
     sha256: str
     role: str
     path: str
+    fallback_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -15,8 +15,11 @@ class BUTPPGSource(PhysioNetSource):
         self.quality = {}; self.subject_info = {}
         for checksum, rel in self.manifest:
             if Path(rel).name.lower() in {"quality-hr-ann.csv", "subject-info.csv"}:
-                path = ctx.storage.ensure(ctx.storage.uri(self.info.dataset_id, rel))
-                response = ctx.client.get(f"https://physionet.org/files/{self.slug}/{self.version}/{rel}"); response.raise_for_status(); path.write_bytes(response.content)
+                uri = ctx.storage.uri(self.info.dataset_id, rel)
+                path = ctx.storage.path(uri)
+                if not path.is_file():
+                    path = ctx.storage.ensure(uri)
+                    response = ctx.client.get(f"https://physionet.org/files/{self.slug}/{self.version}/{rel}"); response.raise_for_status(); path.write_bytes(response.content)
                 with path.open(newline="", encoding="utf-8-sig", errors="replace") as f:
                     rows = list(csv.DictReader(f))
                 target = self.quality if "quality" in rel.lower() else self.subject_info

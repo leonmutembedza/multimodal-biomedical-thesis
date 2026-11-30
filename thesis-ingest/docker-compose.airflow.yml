@@ -37,6 +37,8 @@ services:
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
+      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_SOURCE_DSN: ""
     volumes:
       - ./dags:/opt/airflow/dags
       - .:/opt/multimodal-biomedical-pipeline
@@ -68,6 +70,8 @@ services:
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
+      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_SOURCE_DSN: ""
     volumes:
       - ./dags:/opt/airflow/dags
       - .:/opt/multimodal-biomedical-pipeline
@@ -101,6 +105,8 @@ services:
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
       PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
+      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_SOURCE_DSN: ""
     volumes:
       - ./dags:/opt/airflow/dags
       - .:/opt/multimodal-biomedical-pipeline
@@ -126,6 +132,8 @@ services:
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
       PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
+      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_SOURCE_DSN: ""
     volumes:
       - .:/opt/multimodal-biomedical-pipeline
       - airflow-home:/home/airflow

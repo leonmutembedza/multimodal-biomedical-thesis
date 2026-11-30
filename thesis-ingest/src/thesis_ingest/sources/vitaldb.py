@@ -9,16 +9,21 @@ class VitalDBSource(Source):
     info = DatasetInfo("vitaldb", "VitalDB PPG tracks", "ppg", "https://api.vitaldb.net/", "1.0.0", "open access; see https://physionet.org/content/vitaldb/1.0.0/")
     def prepare(self, ctx):
         root = ctx.storage.dataset_dir("vitaldb") / "meta"; root.mkdir(parents=True, exist_ok=True)
+        paths = {}
         for name in ("cases.csv", "trks.csv"):
-            dest = root / name
-            if not dest.exists():
+            uri = ctx.storage.uri("vitaldb", f"meta/{name}")
+            dest = ctx.storage.path(uri)
+            if not dest.is_file():
+                dest = ctx.storage.ensure(uri)
                 response = ctx.client.get(f"https://api.vitaldb.net/{name[:-4]}"); response.raise_for_status(); dest.write_bytes(response.content)
+            paths[name] = dest
         self.root = root
-        self.cases = {r.get("caseid", ""): r for r in csv.DictReader((root / "cases.csv").open(newline="", encoding="utf-8"))}
+        self.trks_path = paths["trks.csv"]
+        self.cases = {r.get("caseid", ""): r for r in csv.DictReader(paths["cases.csv"].open(newline="", encoding="utf-8"))}
     def plan(self, ctx):
         meta = [FilePlan("meta/cases.csv", None, role="label"), FilePlan("meta/trks.csv", None, role="label")]
         yield RecordPlan("_metadata", None, meta, "csv", modality="ppg")
-        rows = list(csv.DictReader((self.root / "trks.csv").open(newline="", encoding="utf-8")))
+        rows = list(csv.DictReader(self.trks_path.open(newline="", encoding="utf-8")))
         rows = sorted((r for r in rows if r.get("tname") == "SNUADC/PLETH"), key=lambda r: (int(r.get("caseid", 0)), r.get("tid", "")))[:ctx.settings.vitaldb_max_tracks]
         for row in rows:
             case, tid = row["caseid"], row["tid"]

@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img" aria-labelledby="title desc">
+  <title id="title">Chest X-ray Bronze to Silver to Gold transformation architecture</title>
+  <desc id="desc">A proposed NIH ChestX-ray14 image pipeline that retains original PNGs and labels, decodes images according to actual color mode, validates images and labels, keeps boxes and masks geometrically aligned, and exports model inputs separately from labels.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#71809a"/></marker>
+    <style>
+      text{font-family:Inter,Arial,sans-serif;fill:#172033}.title{font-size:30px;font-weight:700}.subtitle{font-size:15px;fill:#68758a}.stage{font-size:14px;font-weight:700;letter-spacing:1.5px}.head{font-size:19px;font-weight:700}.body{font-size:15px}.small{font-size:13px;fill:#536177}.tiny{font-size:12px;fill:#536177}.label{font-size:12px;font-weight:700;letter-spacing:.7px}.box{fill:#fff;stroke:#dbe2ed;stroke-width:1.5}.arrow{stroke:#71809a;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1600" height="1040" fill="#f4f6fa"/>
+  <text x="64" y="58" class="title">Chest X-ray transformation architecture</text>
+  <text x="64" y="88" class="subtitle">Proposed v3 path · NIH ChestX-ray14 · mode-aware decoding, explicit intensity handling, aligned annotations, and label-safe model artifacts</text>
+  <rect x="64" y="116" width="1472" height="48" rx="12" fill="#e9eef8"/>
+  <text x="86" y="146" class="label">FLOW</text><text x="160" y="146" class="body">Immutable PNG + labels</text><path d="M350 140h55" class="arrow"/>
+  <text x="425" y="146" class="body">Decode + validate + align</text><path d="M650 140h55" class="arrow"/>
+  <text x="725" y="146" class="body">Model image + separate targets</text>
+  <rect x="64" y="188" width="460" height="596" rx="18" class="box"/><rect x="64" y="188" width="460" height="58" rx="18" fill="#e8f1ff"/><path d="M64 228v18h460v-18" fill="#e8f1ff"/>
+  <text x="90" y="224" class="stage" fill="#2768b2">01 · BRONZE</text><text x="90" y="280" class="head">Original images + labels</text>
+  <rect x="90" y="302" width="408" height="104" rx="12" fill="#f7faff" stroke="#d7e5f7"/>
+  <text x="110" y="329" class="label" fill="#2768b2">SOURCE IMAGE</text>
+  <text x="110" y="355" class="body">PNG bytes · checksum · original dimensions</text>
+  <text x="110" y="380" class="small">Record actual color type, bit depth, and mode</text>
+  <rect x="90" y="424" width="408" height="110" rx="12" fill="#fff7f4" stroke="#f0d7ce"/>
+  <text x="110" y="451" class="label" fill="#a54c32">IMAGE-LEVEL ANNOTATIONS</text>
+  <text x="110" y="478" class="small">Finding labels · patient ID · follow-up</text>
+  <text x="110" y="503" class="small">Age · sex · view position · pixel spacing</text>
+  <text x="110" y="528" class="small">Missing CSV row is explicit, never fabricated</text>
+  <rect x="90" y="552" width="408" height="102" rx="12" fill="#fffaf0" stroke="#f1dfb8"/>
+  <text x="110" y="579" class="label" fill="#a56711">LOCALIZATION REFERENCES</text>
+  <text x="110" y="605" class="small">Bounding boxes / masks with coordinate frame</text>
+  <text x="110" y="630" class="small">Mark source labels vs derived annotations</text>
+  <rect x="90" y="674" width="408" height="78" rx="12" fill="#f8f9fb" stroke="#e1e6ee"/>
+  <text x="110" y="704" class="small">Bronze image stays unchanged; labels remain linked</text><text x="110" y="730" class="small">Source manifest · archive · patient/record IDs</text>
+
+  <path d="M532 480h42" class="arrow"/>
+  <rect x="578" y="188" width="460" height="596" rx="18" class="box"/><rect x="578" y="188" width="460" height="58" rx="18" fill="#e9f7f1"/><path d="M578 228v18h460v-18" fill="#e9f7f1"/>
+  <text x="604" y="224" class="stage" fill="#21805a">02 · SILVER</text><text x="604" y="280" class="head">Mode-aware canonical image</text>
+  <circle cx="610" cy="318" r="5" fill="#21805a"/><text x="628" y="323" class="body">Decode palette / RGB / grayscale / 16-bit correctly</text>
+  <circle cx="610" cy="358" r="5" fill="#21805a"/><text x="628" y="363" class="body">Record conversion and intensity mapping</text>
+  <circle cx="610" cy="398" r="5" fill="#21805a"/><text x="628" y="403" class="body">Validate decode, dimensions, blankness, duplicates</text>
+  <circle cx="610" cy="438" r="5" fill="#21805a"/><text x="628" y="443" class="body">Do not clip or auto-window without a profile</text>
+  <circle cx="610" cy="478" r="5" fill="#21805a"/><text x="628" y="483" class="body">Keep source-space and normalized coordinates</text>
+  <rect x="604" y="520" width="408" height="134" rx="12" fill="#f3faf6" stroke="#d8eee2"/>
+  <text x="624" y="547" class="label" fill="#21805a">ANNOTATION INTEGRITY</text>
+  <text x="624" y="573" class="small">Apply same resize/pad transform to boxes &amp; masks</text>
+  <text x="624" y="597" class="small">Store transform matrix + original image size</text>
+  <text x="624" y="621" class="small">Anatomy masks are not disease-lesion ground truth</text>
+  <text x="624" y="645" class="tiny">Weak labels ≠ pixel-accurate masks</text>
+  <rect x="604" y="674" width="408" height="78" rx="12" fill="#f8f9fb" stroke="#e1e6ee"/>
+  <text x="624" y="704" class="small">Lossless canonical image + source labels/boxes</text><text x="624" y="730" class="small">Decode mode · intensity map · QC · transform version</text>
+
+  <path d="M1046 480h42" class="arrow"/>
+  <rect x="1092" y="188" width="444" height="596" rx="18" class="box"/><rect x="1092" y="188" width="444" height="58" rx="18" fill="#f1ecff"/><path d="M1092 228v18h444v-18" fill="#f1ecff"/>
+  <text x="1118" y="224" class="stage" fill="#6846a7">03 · GOLD</text><text x="1118" y="280" class="head">Task-specific model inputs</text>
+  <circle cx="1124" cy="318" r="5" fill="#6846a7"/><text x="1142" y="323" class="body">Pad to target shape; preserve aspect ratio</text>
+  <circle cx="1124" cy="358" r="5" fill="#6846a7"/><text x="1142" y="363" class="body">Use named, recorded pixel scaling policy</text>
+  <circle cx="1124" cy="398" r="5" fill="#6846a7"/><text x="1142" y="403" class="body">Export matching boxes and masks if present</text>
+  <rect x="1118" y="432" width="392" height="112" rx="12" fill="#fff7f4" stroke="#f0d7ce"/>
+  <text x="1138" y="459" class="label" fill="#a54c32">SEPARATE LABELS</text>
+  <text x="1138" y="485" class="small">Finding labels + patient-level attributes</text>
+  <text x="1138" y="510" class="small">Boxes / masks in a separate annotation table</text>
+  <text x="1138" y="532" class="tiny">Do not treat weak labels as dense masks</text>
+  <rect x="1118" y="560" width="392" height="94" rx="12" fill="#f6f2ff" stroke="#e3d9f6"/>
+  <text x="1138" y="588" class="label" fill="#6846a7">EVALUATION</text>
+  <text x="1138" y="614" class="small">Patient-level splits; persist split ID</text>
+  <text x="1138" y="638" class="small">Fit normalization only on training patients</text>
+  <rect x="1118" y="674" width="392" height="78" rx="12" fill="#f8f9fb" stroke="#e1e6ee"/>
+  <text x="1138" y="704" class="small">Image artifact + labels + annotation geometry</text><text x="1138" y="730" class="small">Schema version · lineage · source checksum</text>
+
+  <rect x="64" y="814" width="1472" height="152" rx="16" fill="#172033"/>
+  <text x="92" y="852" font-size="14" font-weight="700" letter-spacing="1.2" fill="#a9c8ff">QUALITY AND INTERPRETATION GUARDRAILS</text>
+  <text x="92" y="891" font-size="15" fill="#f5f7fb">Automated QC</text><text x="92" y="918" font-size="13" fill="#c5cee0">Prioritize suspicious images for review</text>
+  <text x="470" y="891" font-size="15" fill="#f5f7fb">Source and derived labels</text><text x="470" y="918" font-size="13" fill="#c5cee0">Keep provenance and confidence explicit</text>
+  <text x="925" y="891" font-size="15" fill="#f5f7fb">Patient-level evaluation</text><text x="925" y="918" font-size="13" fill="#c5cee0">No patient appears across data splits</text>
+  <text x="92" y="946" font-size="12" fill="#8f9db4">Inspect actual NIH PNG modes and annotation coordinate conventions before selecting intensity or geometry transforms.</text>
+</svg>

@@ -86,7 +86,7 @@ def _pipeline_dag(dag_id: str, stage: str) -> DAG:
                         "executor": "{{ dag_run.conf.get('execution_mode', dag_run.conf.get('executor', 'local')) }}",
                         "spark_master": "{{ dag_run.conf.get('spark_master', 'local[*]') }}",
                         "spark_driver_host": "{{ dag_run.conf.get('spark_driver_host', '') }}",
-                        "version": "{{ dag_run.conf.get('processing_version', 'v2') }}",
+                        "version": "{{ dag_run.conf.get('processing_version', 'v3') }}",
                     },
                     dag=dag,
                 )

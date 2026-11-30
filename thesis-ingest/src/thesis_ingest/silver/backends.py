@@ -6,8 +6,9 @@ import json
 import logging
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from thesis_ingest.silver.adapters.registry import make_adapter
@@ -35,6 +36,15 @@ def _transform_one(record: BronzeRecord, dataset_id: str, params: dict[str, Any]
                    context: dict[str, Any], dq: DQEngine) -> EntityResult:
     adapter = make_adapter(dataset_id)
     try:
+        resolved_files = []
+        for file in record.files:
+            candidates = (file.path, *file.fallback_paths)
+            selected = next((Path(candidate) for candidate in candidates if Path(candidate).is_file()), None)
+            if selected is None:
+                searched = ", ".join(candidates)
+                raise FileNotFoundError(f"Missing data for {file.uri}; checked bucket and local paths: {searched}")
+            resolved_files.append(replace(file, path=str(selected)))
+        record = replace(record, files=tuple(resolved_files))
         result = adapter.transform(record, params, context)
         result.bronze_file_id = result.bronze_file_id or (result.entities[0].bronze_file_id if result.entities else record.files[0].file_id if record.files else None)
         result.recording_id = result.recording_id or record.record_id

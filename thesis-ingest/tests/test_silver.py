@@ -28,15 +28,15 @@ def test_signal_gap_splitting_and_preprocessing():
     assert all(fs == 100 and np.isfinite(signal).all() for signal, fs, _ in output)
 
 
-def test_audio_transform_downmixes_and_resamples():
+def test_audio_transform_preserves_channels_amplitude_and_resamples():
     time = np.arange(8000) / 8000
     samples = np.column_stack((np.sin(2 * np.pi * 100 * time), np.sin(2 * np.pi * 100 * time)))
     output, rate, metrics = preprocess_audio(samples, 8000, 4000, 50, 1800)
-    assert output.ndim == 1
-    assert len(output) == 4000
+    assert output.shape == (4000, 2)
     assert rate == 4000
-    assert metrics["nonfinite_samples"] == 0
-    assert np.max(np.abs(output)) == pytest.approx(1.0)
+    assert metrics["normalized"] is False
+    assert metrics["n_channels"] == 2
+    assert np.max(np.abs(output[:, 0])) == pytest.approx(1.0, abs=1e-5)
 
 
 def test_image_transform_produces_gray_uint8():

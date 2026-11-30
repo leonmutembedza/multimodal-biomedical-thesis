@@ -13,29 +13,48 @@ from thesis_ingest.silver.transforms.signals import bandpass_signal
 
 
 def preprocess_audio(samples: np.ndarray, fs: float, target_fs: float | None = None,
-                     low_hz: float = 25.0, high_hz: float = 400.0,
-                     peak_normalize: bool = True) -> tuple[np.ndarray, float, dict[str, Any]]:
+                     low_hz: float | None = None, high_hz: float | None = None,
+                     peak_normalize: bool = False) -> tuple[np.ndarray, float, dict[str, Any]]:
+    """Apply an explicit audio profile while preserving channel layout and amplitude.
+
+    The returned array is always frames-by-channels. Callers must split non-finite
+    runs before filtering so filters never bridge missing audio.
+    """
     audio = np.asarray(samples, dtype=np.float64)
-    if audio.ndim == 2:
-        audio = np.mean(audio, axis=1)
-    if audio.ndim != 1 or audio.size == 0:
-        raise ValueError("audio must contain at least one mono or multichannel sample")
-    nonfinite = int(audio.size - np.count_nonzero(np.isfinite(audio)))
-    audio = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0)
-    audio -= float(np.mean(audio))
-    original_peak = float(np.max(np.abs(audio)))
-    filtered = bandpass_signal(audio, fs, low_hz, high_hz)
+    if audio.ndim == 1:
+        audio = audio[:, None]
+    if audio.ndim != 2 or not audio.size:
+        raise ValueError("audio must contain at least one frames-by-channels sample")
+    if fs <= 0 or not math.isfinite(fs):
+        raise ValueError("sampling rate must be finite and positive")
+    if not np.isfinite(audio).all():
+        raise ValueError("split audio at missing or non-finite samples before preprocessing")
+    original_peak = np.max(np.abs(audio), axis=0)
+    filtered = audio.copy()
+    if low_hz is not None or high_hz is not None:
+        if low_hz is None or high_hz is None:
+            raise ValueError("both low_hz and high_hz are required for band-pass filtering")
+        filtered = np.column_stack([
+            bandpass_signal(filtered[:, channel], fs, low_hz, high_hz)
+            for channel in range(filtered.shape[1])
+        ])
     output_fs = float(fs)
     if target_fs is not None and not math.isclose(fs, target_fs, rel_tol=1e-8):
+        if target_fs <= 0:
+            raise ValueError("target sampling rate must be positive")
         ratio = Fraction(float(target_fs / fs)).limit_denominator(10000)
-        filtered = resample_poly(filtered, ratio.numerator, ratio.denominator)
+        filtered = resample_poly(filtered, ratio.numerator, ratio.denominator, axis=0)
         output_fs = float(target_fs)
-    peak = float(np.max(np.abs(filtered))) if filtered.size else 0.0
-    scale = 1.0 / peak if peak_normalize and peak > 0 else 1.0
-    result = (filtered * scale).astype(np.float32)
-    metrics = {"n_samples": int(result.size), "duration_s": float(result.size / output_fs),
-               "peak_before_normalize": original_peak, "peak_after_normalize": float(np.max(np.abs(result))),
-               "normalization_scale": scale, "nonfinite_samples": nonfinite,
-               "rms": float(np.sqrt(np.mean(result.astype(np.float64) ** 2))),
-               "sqi": 1.0 if nonfinite == 0 and result.size else 0.0}
+    peak = np.max(np.abs(filtered), axis=0) if filtered.size else np.zeros(audio.shape[1])
+    scales = np.divide(1.0, peak, out=np.ones_like(peak), where=(peak > 0)) if peak_normalize else np.ones_like(peak)
+    result = (filtered * scales[None, :]).astype(np.float32)
+    metrics = {
+        "n_samples": int(result.shape[0]), "n_channels": int(result.shape[1]),
+        "duration_s": float(result.shape[0] / output_fs),
+        "peak_before_processing_by_channel": original_peak.astype(float).tolist(),
+        "peak_after_processing_by_channel": peak.astype(float).tolist(),
+        "normalization_scales_by_channel": scales.astype(float).tolist(),
+        "normalized": bool(peak_normalize), "rms_by_channel": np.sqrt(np.mean(result.astype(np.float64) ** 2, axis=0)).tolist(),
+        "sqi": 1.0 if result.size else 0.0,
+    }
     return result, output_fs, metrics

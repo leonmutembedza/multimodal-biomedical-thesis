@@ -3,15 +3,31 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
-    catalog_dsn: str = ""
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        case_sensitive=False,
+        extra="ignore",
+    )
+    catalog_dsn: str = "sqlite:///catalog.db"
+    catalog_source_dsn: str = ""
     bronze_backend: str = "local"
     bronze_root: Path = Path("bronze")
     silver_root: Path = Path("silver")
+    gold_root: Path = Path("gold")
+    gcs_bucket_mount: Path | None = None
+    local_bronze_root: Path = PROJECT_ROOT / "bronze"
+    local_silver_root: Path = PROJECT_ROOT / "silver"
+    local_gold_root: Path = PROJECT_ROOT / "gold"
     silver_spark_root: str = ""
+    gold_spark_root: str = ""
+    local_silver_spark_root: str = ""
+    local_gold_spark_root: str = ""
     bronze_spark_root: str = ""
+    local_bronze_spark_root: str = ""
     execution_mode: str = "local"
     spark_master: str = "local[*]"
     spark_executors: int = 2
@@ -21,7 +37,6 @@ class Settings(BaseSettings):
     silver_target_audio_fs: float = 4000.0
     silver_min_segment_s: float = 1.0
     silver_max_error_rate: float = 0.05
-    gold_root: Path = Path("gold")
     http_timeout_s: float = 60.0
     download_workers: int = 6
     batch_size: int = 200

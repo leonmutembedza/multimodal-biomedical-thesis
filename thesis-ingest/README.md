@@ -1,10 +1,10 @@
 # Multimodal Biomedical Pipeline
 
-Local-first ingestion and Bronze, Silver, and Gold processing for open multimodal biomedical datasets, with a PostgreSQL metadata catalog.
+Local-first ingestion and Bronze, Silver, and Gold processing for open multimodal biomedical datasets, with a SQLite metadata catalog.
 
 ## Run the dashboard locally
 
-The dashboard uses React, TypeScript and Vite for the frontend, with a small Python JSON API for PostgreSQL and Airflow. Run Airflow in Docker if you want to trigger workflows; run the dashboard itself locally in two terminals:
+The dashboard uses React, TypeScript and Vite for the frontend, with a small Python JSON API for the local SQLite catalog and Airflow. Run Airflow in Docker if you want to trigger workflows; run the dashboard itself locally in two terminals:
 
 ```bash
 # Terminal 1: Python API
@@ -19,13 +19,15 @@ npm run dev
 
 Open <http://localhost:5173>. The API listens on <http://localhost:8000>; Vite proxies its `/api` requests. Set `CATALOG_DSN` in `.env`; to trigger Airflow, also set `AIRFLOW_PASSWORD` there. Changes to TSX and CSS hot-reload in the browser without rebuilding Docker images.
 
+To open the dashboard from a phone or another computer on the same Wi-Fi, restart Vite and browse to `http://<computer-LAN-IP>:5173` (find the address with `hostname -I`). Vite listens on the computer's network interfaces and proxies API and OHIF DICOM requests to the loopback-only API. If Ubuntu's firewall is enabled, allow the frontend port with `sudo ufw allow 5173/tcp`; do not expose port 8000 for this setup.
+
 For image records in the dataset browser, start the local OHIF viewer in another terminal:
 
 ```bash
 docker compose -f docker-compose.ohif.yml up -d
 ```
 
-OHIF is available at <http://localhost:3000>. The dashboard opens it inside the record preview and sends local DICOMweb requests to the Python API. NIH ChestX-ray14 images are PNG, so the API serves a temporary DICOM Secondary Capture representation for OHIF; the original bronze PNG and its catalog checksum remain unchanged. Signal previews use interactive Plotly.js charts (loaded from the Plotly CDN).
+OHIF is available at <http://localhost:3000>. The dashboard opens it inside the record preview and sends local DICOMweb requests to the Python API. For another device on the same Wi-Fi, allow the viewer port with `sudo ufw allow 3000/tcp`; the viewer will use the computer's LAN address automatically. NIH ChestX-ray14 images are PNG, so the API serves a temporary DICOM Secondary Capture representation for OHIF; the original bronze PNG and its catalog checksum remain unchanged. Signal previews use interactive Plotly.js charts (loaded from the Plotly CDN).
 
 ## Linux desktop app (Tauri)
 
@@ -63,7 +65,9 @@ uv run multimodal-biomedical-pipeline db migrate
 uv run multimodal-biomedical-pipeline db ping
 ```
 
-Set `CATALOG_DSN` to the Aiven service URI and `BRONZE_ROOT` to the host bronze directory. The catalog stores logical `bronze://dataset/relative/path` URIs, never absolute paths.
+`CATALOG_DSN=sqlite:///catalog.db` stores the metadata in the ignored local `catalog.db` file. Airflow containers point to the same file through the project bind mount. Airflow's own scheduler metadata database remains a separate PostgreSQL service. The catalog stores logical `bronze://dataset/relative/path` URIs, never absolute data paths.
+
+If the old PostgreSQL catalog URI was preserved as `CATALOG_SOURCE_DSN`, copy its rows into SQLite once with `uv run multimodal-biomedical-pipeline db migrate` and `uv run multimodal-biomedical-pipeline db import-postgres`. The import is additive and does not modify the PostgreSQL source. Keep the source URI only until the import succeeds, then remove `CATALOG_SOURCE_DSN` from `.env`.
 
 ## Commands
 
@@ -76,6 +80,16 @@ uv run multimodal-biomedical-pipeline report
 ```
 
 The former `thesis-ingest` and `thesis-dashboard-api` commands remain compatibility aliases while local environments migrate.
+
+## Data lookup across GCS and local storage
+
+The dashboard, ingestion pipeline, and Silver/Gold processing resolve each logical layer URI in this order: mounted GCS bucket, configured layer root, then the matching `LOCAL_*_ROOT`. Airflow tasks use the same resolver. If no copy exists, the UI and task report `Missing data` with the logical URI. New downloads and processed outputs go to the mounted bucket when Cloud Storage FUSE is active; otherwise they use the configured local root. See [docs/gcp-storage.md](docs/gcp-storage.md) for the mount and Airflow setup.
+
+Remote Spark workers use filesystem paths, so mount the bucket through Cloud Storage FUSE at a shared worker path. Set `BRONZE_SPARK_ROOT`, `SILVER_SPARK_ROOT`, and `GOLD_SPARK_ROOT` to those paths, and the optional `LOCAL_*_SPARK_ROOT` values for worker-local fallback copies. `gs://` URIs are not directly readable by the current Python modality adapters.
+
+## GCS-backed Airflow data
+
+To have the local Airflow DAGs read and write the `bronze/`, `silver/`, and `gold/` prefixes in the `extraction_landing_zone` bucket, mount the bucket on the Linux host with Cloud Storage FUSE and start Compose with the GCS overlay. Follow [docs/gcp-storage.md](docs/gcp-storage.md) for IAM, ADC, mount, and startup steps. The standard local Compose setup remains unchanged.
 
 ## Silver preprocessing
 
@@ -97,9 +111,9 @@ uv run multimodal-biomedical-pipeline silver run --dataset bidmc --mode local --
 uv run multimodal-biomedical-pipeline silver run --dataset nih_cxr14 --mode local
 ```
 
-Use `--mode spark --spark-master spark://host:7077` to select a configured Spark cluster. Spark is an explicit choice and fails with a configuration error instead of falling back. Remote workers must see matching Bronze and Silver roots; set `BRONZE_SPARK_ROOT` and `SILVER_SPARK_ROOT` to paths mounted on every worker. For local Spark, use `--spark-master 'local[*]'`. Install `uv sync --extra spark` on the Airflow driver and Spark workers.
+Use `--mode spark --spark-master spark://host:7077` to select a configured Spark cluster. Spark is an explicit choice and fails with a configuration error instead of falling back. Remote workers must see matching Bronze, Silver, and Gold roots; set `BRONZE_SPARK_ROOT`, `SILVER_SPARK_ROOT`, and `GOLD_SPARK_ROOT` to paths mounted on every worker. For local Spark, use `--spark-master 'local[*]'`. Install `uv sync --extra spark` on the Airflow driver and Spark workers.
 
-Configuration is read from `.env` or environment variables: `SILVER_ROOT`, `SILVER_WORKERS`, `SILVER_TARGET_PPG_FS` (empty preserves source rates), `SILVER_TARGET_AUDIO_FS` (4000 Hz), `SILVER_MIN_SEGMENT_S`, `SILVER_MAX_ERROR_RATE`, `EXECUTION_MODE`, `SPARK_MASTER`, `SPARK_EXECUTORS`, `SPARK_PARTITIONS`, `BRONZE_SPARK_ROOT`, and `SILVER_SPARK_ROOT`. Dataset-specific filters and DQ dimensions/severity/thresholds live in `src/thesis_ingest/silver/rules/*.yaml`.
+Configuration is read from `.env` or environment variables: `GCS_BUCKET_MOUNT`, `BRONZE_ROOT`, `SILVER_ROOT`, `GOLD_ROOT`, the matching `LOCAL_*_ROOT` fallbacks, `SILVER_WORKERS`, `SILVER_TARGET_PPG_FS` (empty preserves source rates), `SILVER_TARGET_AUDIO_FS` (4000 Hz), `SILVER_MIN_SEGMENT_S`, `SILVER_MAX_ERROR_RATE`, `EXECUTION_MODE`, `SPARK_MASTER`, `SPARK_EXECUTORS`, `SPARK_PARTITIONS`, and the `*_SPARK_ROOT` settings. Dataset-specific filters and DQ dimensions/severity/thresholds live in `src/thesis_ingest/silver/rules/*.yaml`.
 
 The six adapters normalize PPG (BIDMC, BUT PPG, VitalDB), heart-sound/respiratory audio (CirCor, ICBHI), and NIH PNG images. PPG selects the PPG channel, splits non-finite gaps, filters below Nyquist and computes pulse quality/heart-rate checks. Audio is downmixed, DC-corrected, filtered, resampled and peak-normalized; ICBHI respiratory cycles and CirCor segmentations are retained. NIH images are converted to 8-bit grayscale files while metadata, labels, optional split lists and bounding boxes are stored separately.
 
@@ -115,4 +129,4 @@ For Airflow 3, set distinct random values for `AIRFLOW_API_AUTH_JWT_SECRET` and 
 
 ## Verification
 
-Offline tests: `uv run pytest -q`; lint: `uv run ruff check src tests`. PostgreSQL integration requires `TEST_CATALOG_DSN` and an available database.
+Offline tests: `uv run pytest -q`; lint: `uv run ruff check src tests`. PostgreSQL compatibility integration tests require `TEST_CATALOG_DSN` and an available database; the default application catalog is local SQLite.

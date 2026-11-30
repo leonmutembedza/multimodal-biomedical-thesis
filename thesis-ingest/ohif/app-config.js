@@ -1,3 +1,6 @@
+const dashboardHost = window.location.hostname;
+const dicomWebRoot = `${window.location.protocol}//${dashboardHost}:5173/dicom-web`;
+
 window.config = {
   routerBasename: '/',
   showStudyList: false,
@@ -10,9 +13,9 @@ window.config = {
       configuration: {
         friendlyName: 'Local thesis image previews',
         name: 'thesis-local',
-        qidoRoot: 'http://localhost:8000/dicom-web',
-        wadoRoot: 'http://localhost:8000/dicom-web',
-        wadoUriRoot: 'http://localhost:8000/dicom-web',
+        qidoRoot: dicomWebRoot,
+        wadoRoot: dicomWebRoot,
+        wadoUriRoot: dicomWebRoot,
         qidoSupportsIncludeField: true,
         imageRendering: 'wadors',
         thumbnailRendering: 'wadors',

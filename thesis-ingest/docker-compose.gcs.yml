@@ -1,0 +1,28 @@
+# Overlay for docker-compose.airflow.yml after the host bucket is mounted with
+# Cloud Storage FUSE. It replaces the local ./bronze, ./silver, ./gold binds.
+services:
+  airflow-init:
+    environment:
+      BRONZE_ROOT: /data/bronze
+      SILVER_ROOT: /data/silver
+      GOLD_ROOT: /data/gold
+      LOCAL_BRONZE_ROOT: /opt/multimodal-biomedical-pipeline/bronze
+      LOCAL_SILVER_ROOT: /opt/multimodal-biomedical-pipeline/silver
+      LOCAL_GOLD_ROOT: /opt/multimodal-biomedical-pipeline/gold
+    volumes:
+      - ${GCS_BUCKET_MOUNT:?Set GCS_BUCKET_MOUNT in .env}/bronze:/data/bronze
+      - ${GCS_BUCKET_MOUNT:?Set GCS_BUCKET_MOUNT in .env}/silver:/data/silver
+      - ${GCS_BUCKET_MOUNT:?Set GCS_BUCKET_MOUNT in .env}/gold:/data/gold
+
+  airflow-scheduler:
+    environment:
+      BRONZE_ROOT: /data/bronze
+      SILVER_ROOT: /data/silver
+      GOLD_ROOT: /data/gold
+      LOCAL_BRONZE_ROOT: /opt/multimodal-biomedical-pipeline/bronze
+      LOCAL_SILVER_ROOT: /opt/multimodal-biomedical-pipeline/silver
+      LOCAL_GOLD_ROOT: /opt/multimodal-biomedical-pipeline/gold
+    volumes:
+      - ${GCS_BUCKET_MOUNT:?Set GCS_BUCKET_MOUNT in .env}/bronze:/data/bronze
+      - ${GCS_BUCKET_MOUNT:?Set GCS_BUCKET_MOUNT in .env}/silver:/data/silver
+      - ${GCS_BUCKET_MOUNT:?Set GCS_BUCKET_MOUNT in .env}/gold:/data/gold

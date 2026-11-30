@@ -26,7 +26,10 @@ def _valid(path: Path, plan: FilePlan) -> bool:
 
 
 def download(client: httpx.Client, storage: LocalStorage, dataset_id: str, plan: FilePlan) -> FileResult:
-    dest = storage.ensure(storage.uri(dataset_id, plan.rel_path))
+    uri = storage.uri(dataset_id, plan.rel_path)
+    dest = storage.path(uri)
+    if not dest.exists():
+        dest = storage.ensure(uri)
     if _valid(dest, plan):
         return FileResult(plan, dest, dest.stat().st_size, sha256(dest), plan.sha256 is not None or plan.md5 is not None, True)
     if dest.exists():

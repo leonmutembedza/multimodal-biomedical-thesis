@@ -22,3 +22,8 @@ silver/
 src/thesis_ingest/silver/**/__pycache__/
 src/thesis_ingest/silver/**/*.pyc
 airflow-backup.sql
+catalog.db
+catalog.db-shm
+catalog.db-wal
+*.sqlite
+*.sqlite3

@@ -2,8 +2,8 @@ import logging
 
 import typer
 
-from thesis_ingest.catalog.db import connect
-from thesis_ingest.catalog.migrate import migrate
+from thesis_ingest.catalog.db import connect, is_sqlite_dsn
+from thesis_ingest.catalog.migrate import import_postgres_catalog, migrate
 from thesis_ingest.catalog.repository import CatalogRepository
 from thesis_ingest.catalog.verify import verify
 from thesis_ingest.config import get_settings
@@ -21,7 +21,10 @@ def _catalog_safe_error(error: Exception, settings=None) -> str:
     """Remove configured storage roots before an exception is written to the catalog."""
     settings = settings or get_settings()
     message = str(error)
-    for attribute in ("bronze_root", "silver_root", "gold_root"):
+    for attribute in (
+        "bronze_root", "silver_root", "gold_root", "gcs_bucket_mount",
+        "local_bronze_root", "local_silver_root", "local_gold_root",
+    ):
         root = getattr(settings, attribute, None)
         if root is None:
             continue
@@ -51,7 +54,7 @@ def silver_run(
     workers: int | None = typer.Option(None, "--workers"),
     limit: int | None = typer.Option(None, "--limit"),
     dry_run: bool = typer.Option(False, "--dry-run"),
-    version: str = typer.Option("v2", "--version"),
+    version: str = typer.Option("v3", "--version"),
     spark_master: str | None = typer.Option(None, "--spark-master"),
     spark_driver_host: str = typer.Option("", "--spark-driver-host"),
 ):
@@ -104,11 +107,33 @@ def _report_table(rows) -> str:
 def db_migrate():
     for name in migrate(get_settings().catalog_dsn): typer.echo(name)
 
+@db_app.command("import-postgres")
+def db_import_postgres():
+    """Copy existing PostgreSQL catalog rows into the local SQLite catalog."""
+    settings = get_settings()
+    if not settings.catalog_source_dsn:
+        raise typer.BadParameter("Set CATALOG_SOURCE_DSN in .env to the old PostgreSQL URI")
+    try:
+        counts = import_postgres_catalog(settings.catalog_source_dsn, settings.catalog_dsn)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    except Exception as exc:
+        # Never echo the source URI or credentials in CLI output.
+        typer.echo(f"Catalog import failed ({type(exc).__name__}); check source connectivity and catalog migrations.", err=True)
+        raise typer.Exit(1) from exc
+    for table, count in counts.items():
+        typer.echo(f"{table}: {count}")
+
 @db_app.command("ping")
 def db_ping():
+    dsn = get_settings().catalog_dsn
     try:
-        with connect(get_settings().catalog_dsn) as conn:
-            typer.echo(conn.execute("SELECT version()").fetchone()[0])
+        with connect(dsn) as conn:
+            if is_sqlite_dsn(dsn):
+                typer.echo(f"SQLite {conn.execute('SELECT sqlite_version()').fetchone()[0]}")
+            else:
+                typer.echo(conn.execute("SELECT version()").fetchone()[0])
     except Exception as exc:
         message = str(exc)
         if "getaddrinfo" in message: message = "catalog DNS lookup failed; check the Aiven service hostname and state"
@@ -137,7 +162,7 @@ def report():
 
 @app.command("process-silver")
 def process_silver(
-    dataset: str, version: str = "v2", limit: int | None = None,
+    dataset: str, version: str = "v3", limit: int | None = None,
     executor: str = typer.Option("local", "--executor"),
     spark_master: str = typer.Option("local[*]", "--spark-master"),
     spark_driver_host: str = typer.Option("", "--spark-driver-host"),
@@ -149,7 +174,7 @@ def process_silver(
 
 @app.command("process-gold")
 def process_gold(
-    dataset: str, version: str = "v2", limit: int | None = None,
+    dataset: str, version: str = "v3", limit: int | None = None,
     executor: str = typer.Option("local", "--executor"),
     spark_master: str = typer.Option("local[*]", "--spark-master"),
     spark_driver_host: str = typer.Option("", "--spark-driver-host"),

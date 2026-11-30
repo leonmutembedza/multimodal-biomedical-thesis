@@ -1,0 +1,1 @@
+-- The SQLite quality_metric table includes the unique constraint in migration 002.

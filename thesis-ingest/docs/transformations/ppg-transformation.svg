@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img" aria-labelledby="title desc">
+  <title id="title">PPG Bronze to Silver to Gold transformation architecture</title>
+  <desc id="desc">A proposed PPG pipeline preserving source samples and labels, performing gap-aware normalization and quality checks, then generating windowed features with labels separated for subject-level model evaluation.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#71809a"/></marker>
+    <style>
+      text{font-family:Inter,Arial,sans-serif;fill:#172033}.title{font-size:30px;font-weight:700}.subtitle{font-size:15px;fill:#68758a}.stage{font-size:14px;font-weight:700;letter-spacing:1.5px}.head{font-size:19px;font-weight:700}.body{font-size:15px}.small{font-size:13px;fill:#536177}.tiny{font-size:12px;fill:#536177}.label{font-size:12px;font-weight:700;letter-spacing:.7px}.box{fill:#fff;stroke:#dbe2ed;stroke-width:1.5}.chip{font-size:12px;font-weight:600}.arrow{stroke:#71809a;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1600" height="1040" fill="#f4f6fa"/>
+  <text x="64" y="58" class="title">PPG transformation architecture</text>
+  <text x="64" y="88" class="subtitle">Proposed v3 path · preserve the raw waveform, make every transformation reproducible, and keep evaluation targets out of model features</text>
+  <rect x="64" y="116" width="1472" height="48" rx="12" fill="#e9eef8"/>
+  <text x="86" y="146" class="label" fill="#536177">FLOW</text>
+  <text x="160" y="146" class="body">Immutable source files</text><path d="M335 140h55" class="arrow"/>
+  <text x="410" y="146" class="body">Gap-aware Silver signal + DQ</text><path d="M655 140h55" class="arrow"/>
+  <text x="730" y="146" class="body">Leakage-safe Gold windows + targets</text>
+  <rect x="64" y="188" width="460" height="596" rx="18" class="box"/>
+  <rect x="64" y="188" width="460" height="58" rx="18" fill="#e8f1ff"/>
+  <path d="M64 228v18h460v-18" fill="#e8f1ff"/>
+  <text x="90" y="224" class="stage" fill="#2768b2">01 · BRONZE</text><text x="90" y="280" class="head">Raw signal + source truth</text>
+  <rect x="90" y="302" width="408" height="100" rx="12" fill="#f7faff" stroke="#d7e5f7"/>
+  <text x="110" y="329" class="label" fill="#2768b2">WAVEFORM SOURCES</text>
+  <text x="110" y="355" class="body">BIDMC · BUT PPG · VitalDB</text>
+  <text x="110" y="379" class="small">WFDB / CSV or gzip · original channels · timestamps</text>
+  <rect x="90" y="420" width="408" height="105" rx="12" fill="#fffaf0" stroke="#f1dfb8"/>
+  <text x="110" y="447" class="label" fill="#a56711">RELATED CHANNELS</text>
+  <text x="110" y="473" class="body">ECG · ACC · respiration · numerics</text>
+  <text x="110" y="499" class="small">Keep source rates, units, channel names and IDs</text>
+  <rect x="90" y="543" width="408" height="112" rx="12" fill="#fff7f4" stroke="#f0d7ce"/>
+  <text x="110" y="570" class="label" fill="#a54c32">GROUND-TRUTH METADATA</text>
+  <text x="110" y="596" class="body">BUT quality label + ECG reference HR</text>
+  <text x="110" y="622" class="small">Carry as labels; never mix into input features</text>
+  <rect x="90" y="674" width="408" height="78" rx="12" fill="#f8f9fb" stroke="#e1e6ee"/>
+  <text x="110" y="704" class="small">SHA-256 · source URI · subject/record IDs · license</text>
+  <text x="110" y="730" class="small">Bronze bytes are immutable</text>
+
+  <path d="M532 480h42" class="arrow"/>
+  <rect x="578" y="188" width="460" height="596" rx="18" class="box"/>
+  <rect x="578" y="188" width="460" height="58" rx="18" fill="#e9f7f1"/>
+  <path d="M578 228v18h460v-18" fill="#e9f7f1"/>
+  <text x="604" y="224" class="stage" fill="#21805a">02 · SILVER</text><text x="604" y="280" class="head">Canonical, gap-aware signal</text>
+  <circle cx="610" cy="318" r="5" fill="#21805a"/><text x="628" y="323" class="body">Decode using source metadata; keep channel/unit map</text>
+  <circle cx="610" cy="358" r="5" fill="#21805a"/><text x="628" y="363" class="body">Preserve missing samples and timestamps</text>
+  <circle cx="610" cy="398" r="5" fill="#21805a"/><text x="628" y="403" class="body">Estimate rate from robust timestamp intervals</text>
+  <circle cx="610" cy="438" r="5" fill="#21805a"/><text x="628" y="443" class="body">Split at gaps; never interpolate across long gaps</text>
+  <circle cx="610" cy="478" r="5" fill="#21805a"/><text x="628" y="483" class="body">Filter/resample only with a named profile</text>
+  <text x="628" y="507" class="tiny">Record filter, rate, units, and software version</text>
+  <rect x="604" y="530" width="408" height="124" rx="12" fill="#f3faf6" stroke="#d8eee2"/>
+  <text x="624" y="557" class="label" fill="#21805a">WINDOW / RECORD QC</text>
+  <text x="624" y="583" class="small">Coverage · gap lengths · timestamp jitter</text>
+  <text x="624" y="607" class="small">Flatlines · ADC clipping · pulse/morphology checks</text>
+  <text x="624" y="631" class="small">Compare estimates against BUT expert labels</text>
+  <rect x="604" y="674" width="408" height="78" rx="12" fill="#f8f9fb" stroke="#e1e6ee"/>
+  <text x="624" y="704" class="small">Silver signal + QC measurements + annotation links</text>
+  <text x="624" y="730" class="small">Source checksum · config hash · processing version</text>
+
+  <path d="M1046 480h42" class="arrow"/>
+  <rect x="1092" y="188" width="444" height="596" rx="18" class="box"/>
+  <rect x="1092" y="188" width="444" height="58" rx="18" fill="#f1ecff"/>
+  <path d="M1092 228v18h444v-18" fill="#f1ecff"/>
+  <text x="1118" y="224" class="stage" fill="#6846a7">03 · GOLD</text><text x="1118" y="280" class="head">Task-ready windows</text>
+  <circle cx="1124" cy="318" r="5" fill="#6846a7"/><text x="1142" y="323" class="body">Fixed windows; document length and overlap</text>
+  <circle cx="1124" cy="358" r="5" fill="#6846a7"/><text x="1142" y="363" class="body">Time-domain + spectral + pulse features</text>
+  <circle cx="1124" cy="398" r="5" fill="#6846a7"/><text x="1142" y="403" class="body">Keep window times and valid-sample counts</text>
+  <rect x="1118" y="432" width="392" height="112" rx="12" fill="#fff7f4" stroke="#f0d7ce"/>
+  <text x="1138" y="459" class="label" fill="#a54c32">SEPARATE TARGETS</text>
+  <text x="1138" y="485" class="small">quality_label · reference_hr_bpm</text>
+  <text x="1138" y="510" class="small">Targets live in a label table, never X features</text>
+  <text x="1138" y="532" class="tiny">Fit imputers/scalers on training data only</text>
+  <rect x="1118" y="560" width="392" height="94" rx="12" fill="#f6f2ff" stroke="#e3d9f6"/>
+  <text x="1138" y="588" class="label" fill="#6846a7">EVALUATION SPLITS</text>
+  <text x="1138" y="614" class="small">Stable subject-level train / validation / test</text>
+  <text x="1138" y="638" class="small">Persist split ID across processing versions</text>
+  <rect x="1118" y="674" width="392" height="78" rx="12" fill="#f8f9fb" stroke="#e1e6ee"/>
+  <text x="1138" y="704" class="small">Typed features + labels + split manifest</text>
+  <text x="1138" y="730" class="small">Schema version · transform lineage · source IDs</text>
+
+  <rect x="64" y="814" width="1472" height="152" rx="16" fill="#172033"/>
+  <text x="92" y="852" font-size="14" font-weight="700" letter-spacing="1.2" fill="#a9c8ff">SHARED GUARANTEES</text>
+  <text x="92" y="889" font-size="15" fill="#f5f7fb">Raw signal retained</text><text x="92" y="916" font-size="13" fill="#c5cee0">No overwrite or silent gaps</text>
+  <text x="430" y="889" font-size="15" fill="#f5f7fb">Transparent QC</text><text x="430" y="916" font-size="13" fill="#c5cee0">Measurements before composite scores</text>
+  <text x="800" y="889" font-size="15" fill="#f5f7fb">Label-safe ML data</text><text x="800" y="916" font-size="13" fill="#c5cee0">Subjects separated before windowing</text>
+  <text x="1190" y="889" font-size="15" fill="#f5f7fb">Reproducible outputs</text><text x="1190" y="916" font-size="13" fill="#c5cee0">Version + parameters + lineage</text>
+  <text x="92" y="946" font-size="12" fill="#8f9db4">Dataset-specific thresholds must be calibrated against held-out annotations before becoming quality gates.</text>
+</svg>

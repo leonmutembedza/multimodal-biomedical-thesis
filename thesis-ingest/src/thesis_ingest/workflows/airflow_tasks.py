@@ -43,7 +43,7 @@ def reconcile_bronze(dataset: str) -> dict[str, object]:
     return reconcile_ingestion(dataset)
 
 
-def discover_silver_inputs(dataset: str, version: str = "v2") -> dict[str, object]:
+def discover_silver_inputs(dataset: str, version: str = "v3") -> dict[str, object]:
     validate_dataset(dataset)
     from thesis_ingest.silver.adapters.registry import make_adapter
     from thesis_ingest.silver.catalog import SilverCatalog
@@ -60,7 +60,7 @@ def discover_silver_inputs(dataset: str, version: str = "v2") -> dict[str, objec
 
 def transform_and_quality_check_silver(
     dataset: str, executor: str = "local", spark_master: str = "local[*]",
-    spark_driver_host: str = "", version: str = "v2",
+    spark_driver_host: str = "", version: str = "v3",
 ) -> dict[str, object]:
     summary = run_silver_pipeline(dataset, execution_mode=executor, processing_version=version,
                                   spark_master=spark_master, spark_driver_host=spark_driver_host)
@@ -69,7 +69,7 @@ def transform_and_quality_check_silver(
     return {"dataset": dataset, "version": version, "stage": "silver", **summary.__dict__}
 
 
-def reconcile_silver(dataset: str, version: str = "v2") -> dict[str, object]:
+def reconcile_silver(dataset: str, version: str = "v3") -> dict[str, object]:
     with connect(get_settings().catalog_dsn) as conn:
         row = conn.execute(
             """SELECT status, input_count, output_count, quarantined_count
@@ -85,7 +85,7 @@ def reconcile_silver(dataset: str, version: str = "v2") -> dict[str, object]:
     return result
 
 
-def discover_gold_inputs(dataset: str, version: str = "v2") -> dict[str, object]:
+def discover_gold_inputs(dataset: str, version: str = "v3") -> dict[str, object]:
     validate_dataset(dataset)
     with connect(get_settings().catalog_dsn) as conn:
         repo = CatalogRepository(conn)
@@ -96,13 +96,13 @@ def discover_gold_inputs(dataset: str, version: str = "v2") -> dict[str, object]
 
 def create_features_labels_and_splits_gold(
     dataset: str, executor: str = "local", spark_master: str = "local[*]",
-    spark_driver_host: str = "", version: str = "v2",
+    spark_driver_host: str = "", version: str = "v3",
 ) -> dict[str, object]:
     summary = process_gold(dataset, version, None, executor, spark_master, spark_driver_host, defer_registration=True)
     return {"dataset": dataset, "version": version, "stage": "gold", **summary}
 
 
-def reconcile_gold(dataset: str, version: str = "v2") -> dict[str, object]:
+def reconcile_gold(dataset: str, version: str = "v3") -> dict[str, object]:
     with connect(get_settings().catalog_dsn) as conn:
         row = conn.execute(
             """SELECT status, records_expected, records_processed, records_failed
