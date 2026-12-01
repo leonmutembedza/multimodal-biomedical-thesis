@@ -8,13 +8,13 @@ from typing import Any
 
 def validate_spark_master(master: str) -> str:
     value = master.strip()
-    if value == "local[*]" or value == "local":
+    if value == "local" or re.fullmatch(r"local\[(?:\*|[1-9][0-9]*)\]", value):
         return value
     if re.fullmatch(r"spark://[A-Za-z0-9.-]+:\d{1,5}", value):
         port = int(value.rsplit(":", 1)[1])
         if 1 <= port <= 65535:
             return value
-    raise ValueError("Spark master must be local[*] or spark://hostname:7077")
+    raise ValueError("Spark master must be local, local[*], local[N], or spark://hostname:7077")
 
 
 def validate_spark_driver_host(host: str) -> str:
@@ -31,25 +31,25 @@ def _gold_worker(job: dict[str, Any]) -> dict[str, Any]:
     from thesis_ingest.processing.splits import subject_split
 
     try:
+        subject_id = job["subject_id"]
+        if not subject_id or not subject_id.strip():
+            raise ValueError("Gold requires a source subject identifier")
         metadata = job["metadata"]
-        artifact = metadata.get("artifact_path")
         silver_roots = [Path(path) for path in job.get("silver_roots", [job["silver_root"]])]
-        silver_root = next((root for root in silver_roots if artifact and (root / job["dataset"] / artifact).is_file()), None)
-        if silver_root is None:
-            tried = [str(root / job["dataset"] / str(artifact)) for root in silver_roots]
-            raise FileNotFoundError(f"Missing data for {job['dataset']}/{job['record_id']} Silver artifact; checked bucket and local paths: {', '.join(tried)}")
         result = build_gold_record(
             job["dataset"], job["record_id"], job["modality"],
-            silver_root, Path(job["gold_root"]),
+            silver_roots[0], Path(job["gold_root"]),
             metadata, job["attrs"], job["subject_id"], job["version"],
+            silver_fallback_roots=tuple(silver_roots[1:]),
         )
         result.update({
             "dataset_id": job["dataset"],
             "source_record_id": job["record_id"],
             "silver_uri": job["silver_uri"],
-            "split": job["metadata"].get("modality_attrs", {}).get("source_split")
-                     or subject_split(job["subject_id"], job["version"]),
+            "split": subject_split(subject_id),
+            "source_split": job["attrs"].get("source_split"),
         })
+        result["feature_schema"]["split_policy"] = "subject_sha256_70_15_15"
         return {"record_id": job["record_id"], "result": result}
     except Exception as exc:  # noqa: BLE001 -- isolate record failures for the driver
         return {"record_id": job["record_id"], "error": repr(exc)}

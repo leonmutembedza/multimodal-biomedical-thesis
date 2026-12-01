@@ -8,6 +8,7 @@ import hashlib
 import itertools
 import math
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -57,11 +58,32 @@ class PPGAdapter(DatasetAdapter):
             samples = wf_record.p_signal
             if samples is None:
                 raise ValueError(f"{record.record_id}: WFDB header did not decode physical samples")
+            if record.dataset_id == "butppg" and samples.shape[0] == 1 and samples.shape[1] >= fs:
+                # The earlier release uses one WFDB frame with one slot per sample.
+                if len(set(units)) != 1 or len(set(wf_record.file_name)) != 1:
+                    raise ValueError(f"{record.record_id}: inconsistent units or files in packed PPG frame")
+                samples = samples.reshape(-1, 1)
+                canonical = samples.astype("<f8", copy=True)
+                canonical[canonical == 0] = 0.0
+                canonical[~np.isfinite(canonical)] = np.nan
+                fingerprint = hashlib.sha256()
+                fingerprint.update(np.asarray([fs], dtype="<f8").tobytes())
+                fingerprint.update(canonical.tobytes())
+                record_attributes["packed_waveform_sha256"] = fingerprint.hexdigest()
+                names, units, matches = ["ppg"], units[:1], [0]
+            elif record.dataset_id == "butppg":
+                # This header describes a dedicated PPG file, including its channels.
+                matches = list(range(samples.shape[1]))
             timestamps = np.arange(len(samples), dtype=np.float64) / fs
-            selected = [(names[index] or f"channel_{index}", units[index] if index < len(units) else None, samples[:, index], timestamps) for index in matches[:1]]
+            selected = [
+                (names[index] if names[index] and names.count(names[index]) == 1 else f"channel_{index}",
+                 units[index] if index < len(units) else None, samples[:, index], timestamps)
+                for index in matches
+            ]
             primary = next((file for file in record.files if file.role in {"ppg_waveform", "waveform"} and file.path.lower().endswith(".dat")), None)
         else:
-            primary = next((file for file in record.files if file.role == "waveform" and file.path.lower().endswith(".csv")), None)
+            primary = next((file for file in record.files if file.role == "waveform"
+                            and file.path.lower().endswith((".csv", ".csv.gz"))), None)
             if primary is None:
                 raise FileNotFoundError(f"{record.dataset_id}/{record.record_id}: PPG waveform is missing")
             with open(primary.path, "rb") as probe:
@@ -72,14 +94,10 @@ class PPGAdapter(DatasetAdapter):
                 names = next(reader, [])
                 rows: list[tuple[float, float]] = []
                 for cells in reader:
-                    if len(cells) < 2:
-                        continue
                     try:
                         timestamp = float(cells[0])
                     except (ValueError, IndexError):
-                        continue
-                    if not math.isfinite(timestamp):
-                        continue
+                        timestamp = math.nan
                     try:
                         value = float(cells[1])
                     except (ValueError, IndexError):
@@ -89,10 +107,24 @@ class PPGAdapter(DatasetAdapter):
                 raise ValueError(f"{record.record_id}: VitalDB CSV has no numeric samples")
             times = np.asarray([row[0] for row in rows], dtype=np.float64)
             values = np.asarray([row[1] for row in rows], dtype=np.float64)
+            known = np.flatnonzero(np.isfinite(times))
+            if len(known) < len(times):
+                # VitalDB waveform CSVs encode time using the start, interval and end.
+                if len(known) < 3 or tuple(known[:2]) != (0, 1) or known[-1] != len(times) - 1:
+                    raise ValueError(f"{record.record_id}: incomplete waveform time grid")
+                step = times[1] - times[0]
+                grid = times[0] + np.arange(len(times), dtype=np.float64) * step
+                # The end timestamp may be rounded more coarsely than the interval.
+                end_resolution = float(Decimal(1).scaleb(Decimal(cells[0]).as_tuple().exponent))
+                within_end_precision = abs(times[-1] - grid[-1]) <= max(step, end_resolution) / 2
+                if (step <= 0 or not within_end_precision
+                        or np.any(np.abs(times[known[2:-1]] - grid[known[2:-1]]) > step / 2)):
+                    raise ValueError(f"{record.record_id}: waveform time anchors disagree with the sample grid")
+                times = grid
             time_diffs = np.diff(times)
             positive_diffs = time_diffs[np.isfinite(time_diffs) & (time_diffs > 0)]
             median_dt = float(np.median(positive_diffs)) if positive_diffs.size else 0.0
-            fs = float(record.attributes.get("sampling_rate_hz") or (1.0 / median_dt if median_dt > 0 else 0))
+            fs = 1.0 / median_dt if median_dt > 0 else float(record.attributes.get("sampling_rate_hz") or 0)
             if fs <= 0:
                 raise ValueError(f"{record.record_id}: could not infer VitalDB sampling rate")
             selected = [(names[1] if len(names) > 1 else self.target_name, "", values, times)]
@@ -141,7 +173,7 @@ class PPGAdapter(DatasetAdapter):
                         bronze_file_id=primary.file_id, bronze_sha256=primary.sha256,
                         run_id=context["run_id"], processing_version=params["processing_version"],
                         params_hash=context["params_hash"], processed_at=context["processed_at"],
-                        metadata={**record_attributes, **record.subject_attributes}, metrics=metrics,
+                        metadata={**record.subject_attributes, **record_attributes}, metrics=metrics,
                     ))
                     dq.extend(_results(entity_id, metrics))
                     dq.append(DQResult(entity_id, "record_transform", "validity", "error", True, "ok"))
@@ -267,7 +299,7 @@ class AudioAdapter(DatasetAdapter):
                     signal=values.astype(float).tolist(), bronze_file_id=source.file_id, bronze_sha256=source.sha256,
                     run_id=context["run_id"], processing_version=params["processing_version"],
                     params_hash=context["params_hash"], processed_at=context["processed_at"],
-                    metadata={**record.attributes, **record.subject_attributes}, metrics=metrics,
+                    metadata={**record.subject_attributes, **record.attributes}, metrics=metrics,
                 )
                 entities.append(entity)
                 dq.extend([
@@ -306,19 +338,24 @@ class AudioAdapter(DatasetAdapter):
             entity_id = entities[0].signal_id or "" if entities else ""
             dq.append(DQResult(entity_id, "header_matches_audio", "consistency", "warn",
                                header_match is not False, "header_not_published" if header_match is None else header_match))
+            timed_annotations = [row for row in annotations if not row.get("exclusion_reason")]
+            excluded_rows = [row["source_line"] for row in annotations if row.get("exclusion_reason")]
+            dq.append(DQResult(entity_id, "segmentation_empty_intervals", "validity", "warn",
+                               not excluded_rows, len(excluded_rows), {"source_lines": excluded_rows}))
             ordered = all(
                 float(left["start_s"]) <= float(right["start_s"])
                 and float(left["end_s"]) <= float(right["start_s"])
-                and float(right["end_s"]) <= entity.duration_s
-                for left, right in itertools.pairwise(annotations)
-            ) and all(float(row["end_s"]) <= entity.duration_s for row in annotations)
-            dq.append(DQResult(entity_id, "segmentation_order", "consistency", "warn", ordered, len(annotations)))
-            labels = [int(row["cycle_label"]) for row in annotations
+                for left, right in itertools.pairwise(timed_annotations)
+            ) and all(0 <= float(row["start_s"]) < float(row["end_s"]) <= source_duration
+                      for row in timed_annotations)
+            dq.append(DQResult(entity_id, "segmentation_order", "consistency", "warn", ordered, len(timed_annotations)))
+            labels = [int(row["cycle_label"]) for row in timed_annotations
                       if str(row.get("cycle_label", "")).isdigit() and int(row["cycle_label"]) in {1, 2, 3, 4}]
             cycle_order_valid = all(right == (left % 4) + 1 for left, right in itertools.pairwise(labels))
             dq.append(DQResult(entity_id, "segmentation_cycle_order", "consistency", "warn",
                                cycle_order_valid, labels))
-            dq.append(DQResult(entity_id, "segmentation_present", "completeness", "error", bool(annotations), len(annotations)))
+            dq.append(DQResult(entity_id, "segmentation_present", "completeness", "error",
+                               bool(timed_annotations), len(timed_annotations)))
             attrs_present = bool(record.subject_attributes or record.attributes.get("subject_info"))
             dq.append(DQResult(entity_id, "patient_attributes_present", "completeness", "warn", attrs_present, attrs_present))
         return EntityResult(entities, dq, quarantine_reason=quarantine, attributes=attr_rows, annotations=annotations,
@@ -419,21 +456,25 @@ def _audio_metadata(record: BronzeRecord, audio_path: str):
                     start, end = float(cells[0]), float(cells[1])
                 except (ValueError, IndexError):
                     continue
-                if end <= start:
+                label = cells[2] if len(cells) > 2 else None
+                empty_unlabelled = record.dataset_id == "circor" and start == end and label == "0"
+                if not (math.isfinite(start) and math.isfinite(end)) or (end <= start and not empty_unlabelled):
                     raise ValueError(f"{record.record_id}: annotation end must be after start (line {line_number})")
-                row = {"recording_id": record.record_id, "cycle_index": len(annotation_rows), "start_s": start, "end_s": end}
+                if record.dataset_id == "circor" and label not in {"0", "1", "2", "3", "4"}:
+                    raise ValueError(f"{record.record_id}: invalid CirCor annotation label (line {line_number})")
+                row = {"recording_id": record.record_id, "cycle_index": len(annotation_rows),
+                       "start_s": start, "end_s": end, "source_line": line_number}
+                if empty_unlabelled:
+                    row["exclusion_reason"] = "zero_length_unlabelled"
                 if len(cells) >= 4 and cells[2] in {"0", "1"} and cells[3] in {"0", "1"}:
                     row.update(crackles=int(cells[2]), wheezes=int(cells[3]))
                 else:
-                    row["cycle_label"] = cells[2] if len(cells) > 2 else None
+                    row["cycle_label"] = label
                 annotation_rows.append(row)
         elif record.dataset_id == "circor" and Path(file.path).name.lower().endswith(".txt"):
             parsed = _parse_patient_info(Path(file.path))
             if parsed:
                 attributes.append({"patient_id": record.patient_id, **parsed})
-    if record.dataset_id == "icbhi" and not annotation_rows:
-        # Return an explicit failed DQ outcome in the caller; never discard the recording.
-        pass
     for previous, current in itertools.pairwise(annotation_rows):
         if float(current["start_s"]) < float(previous["end_s"]):
             current["overlaps_previous"] = True
@@ -446,8 +487,11 @@ def _parse_patient_info(path: Path) -> dict[str, Any]:
         parts = re.split(r"[:,\t]", line, maxsplit=1)
         if len(parts) != 2:
             continue
-        key, value = parts[0].strip().lower().replace(" ", "_"), parts[1].strip()
-        data[key] = None if value.lower() in {"", "na", "n/a", "unknown", "null"} else value
+        key, value = parts[0].lstrip("#").strip().lower().replace(" ", "_"), parts[1].strip()
+        missing = {"", "na", "n/a", "nan", "null"}
+        if key != "murmur":
+            missing.add("unknown")
+        data[key] = None if value.lower() in missing else value
     return data
 
 

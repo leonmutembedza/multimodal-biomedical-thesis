@@ -115,15 +115,19 @@ Use `--mode spark --spark-master spark://host:7077` to select a configured Spark
 
 Configuration is read from `.env` or environment variables: `GCS_BUCKET_MOUNT`, `BRONZE_ROOT`, `SILVER_ROOT`, `GOLD_ROOT`, the matching `LOCAL_*_ROOT` fallbacks, `SILVER_WORKERS`, `SILVER_TARGET_PPG_FS` (empty preserves source rates), `SILVER_TARGET_AUDIO_FS` (4000 Hz), `SILVER_MIN_SEGMENT_S`, `SILVER_MAX_ERROR_RATE`, `EXECUTION_MODE`, `SPARK_MASTER`, `SPARK_EXECUTORS`, `SPARK_PARTITIONS`, and the `*_SPARK_ROOT` settings. Dataset-specific filters and DQ dimensions/severity/thresholds live in `src/thesis_ingest/silver/rules/*.yaml`.
 
-The six adapters normalize PPG (BIDMC, BUT PPG, VitalDB), heart-sound/respiratory audio (CirCor, ICBHI), and NIH PNG images. PPG selects the PPG channel, splits non-finite gaps, filters below Nyquist and computes pulse quality/heart-rate checks. Audio is downmixed, DC-corrected, filtered, resampled and peak-normalized; ICBHI respiratory cycles and CirCor segmentations are retained. NIH images are converted to 8-bit grayscale files while metadata, labels, optional split lists and bounding boxes are stored separately.
+The six adapters process PPG (BIDMC, BUT PPG, VitalDB), heart and respiratory audio (CirCor, ICBHI), and NIH PNG images. PPG processing splits on missing samples and timestamp gaps. Audio preserves channels and does not apply peak normalization by default. Silver preserves grayscale pixel depth for NIH images. See the [modality transformation notes](docs/transformations/README.md) for output contracts.
 
 Run records are visible in `catalog.silver_processing_runs`, `catalog.silver_entities`, `catalog.dq_results`, and `catalog.quarantine`. Local outputs are versioned as `SILVER_ROOT/<dataset>/tables/versions/<version>/runs/<run_id>/`; `manifest.json` lists promoted Parquet partitions. The Silver catalog browser reads those entities and previews normalized signals/images.
 
 The API and dashboard endpoints are `GET /api/silver/datasets` and `POST /api/silver/runs` with `{ "dataset_id": "bidmc", "execution_mode": "local" }`; the API triggers Airflow DAG `thesis_silver`. The DAG has source selection, Bronze discovery, modality-specific transform/DQ/quality-gate/promotion, and reconciliation tasks.
 
-Gold currently remains on the existing `process-gold` implementation and its existing catalog tables; adapting Gold to consume the new `silver_entities` Parquet contract is a follow-up.
+After Silver promotion, per-record artifacts are materialized and registered for the matching Gold processing version. Gold uses a deterministic subject split. Source-provided split labels are provenance fields. Records with missing subject IDs or source fingerprints fail the split check. The audit checks for exact duplicates across partitions within a dataset and processing version. Packed BUT PPG uses the decoded waveform as its identity check. See the [split policy and its limits](docs/transformations/README.md#gold-split-policy).
 
-Airflow is intended for local Docker Desktop with WSL2. Share the Windows `D:` drive, keep LF line endings, and run `docker compose -f docker-compose.airflow.yml up`.
+Gold validates feature and target tables before registration and records an inventory with file sizes and SHA-256 digests. Check a registered release with `uv run multimodal-biomedical-pipeline verify-gold bidmc --version v3`. The command exits with an error for missing or changed files, an empty release, or older records without an inventory.
+
+Use `uv run multimodal-biomedical-pipeline gold-coverage butppg --version v3 --require quality_label --require reference_hr_bpm` to check a supervised release. It verifies the target files and reports populated rows and recordings per target. Each required target must be populated in every target row.
+
+Airflow is intended for local Docker Desktop with WSL2. Share the Windows `D:` drive, keep LF line endings, and run `docker compose -f docker-compose.airflow.yml up`. The ingest task reloads the source metadata in its own process after preparation. It reuses cached files and extracted archives.
 
 For Airflow 3, set distinct random values for `AIRFLOW_API_AUTH_JWT_SECRET` and `AIRFLOW_API_SECRET_KEY` in the untracked `.env` before starting Compose. Generate each with `openssl rand -hex 32`. Compose shares the JWT signing key between the scheduler and API server for task execution, and the API key for signed task-log access.
 

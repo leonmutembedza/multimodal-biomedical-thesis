@@ -9,7 +9,19 @@ Sources checked for the initial writing guidance. This is not yet a full literat
 | EQUATORSTROBE | EQUATOR Network. (n.d.). *STROBE reporting guidelines*. https://equator-network.org/reporting-guidelines/strobe/ | Reporting checklist | Only if a thesis component reports an observational study within STROBE's intended scope. | Not a general software-engineering thesis checklist. Identify the specific study design before use. |
 | APAStyle | American Psychological Association. (n.d.). *APA Style*. https://apastyle.apa.org/ | Style guidance | Provisional citation, reference, table, and figure guidance only when no institutional style has been specified. | Not an asserted Silesian University of Technology requirement. |
 
-## Project evidence inventory to expand
+## Verified sources for related work
+
+Read on 2026-12-01. The locators identify where the claims used in the draft are supported.
+
+| Key | Full citation | Type and locator | Supported claim and limitation |
+|---|---|---|---|
+| Kahn2016Harmonized | Kahn, M. G., Callahan, T. J., Barnard, J., Bauck, A. E., Brown, J., Davidson, B. N., Estiri, H., Goerg, C., Holve, E., Johnson, S. G., Liaw, S.-T., Hamilton-Lopez, M., Meeker, D., Ong, T. C., Ryan, P., Shang, N., Weiskopf, N. G., Weng, C., Zozus, M. N., & Schilling, L. (2016). A harmonized data quality assessment terminology and framework for the secondary use of electronic health record data. *eGEMs, 4*(1), 1244. [DOI](https://doi.org/10.13063/2327-9214.1244) | Peer-reviewed consensus framework, [full text and Table 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC5051581/) | Conformance, completeness, and plausibility can be assessed with internal verification or external validation. The framework was developed primarily for intrinsic attributes of EHR data. |
+| Kahn2015Transparent | Kahn, M. G., Brown, J. S., Chun, A. T., Davidson, B. N., Meeker, D., Ryan, P. B., Schilling, L. M., Weiskopf, N. G., Williams, A. E., & Zozus, M. N. (2015). Transparent reporting of data quality in distributed data networks. *eGEMs, 3*(1), 1052. [DOI](https://doi.org/10.13063/2327-9214.1052) | Peer-reviewed reporting recommendations, [Results and Table 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC4434997/) | Document transformations, test their handling of missing and extreme values, and characterize data relative to the intended analysis. The primary context is observational clinical and administrative data. |
+| Armbrust2021Lakehouse | Armbrust, M., Ghodsi, A., Xin, R., & Zaharia, M. (2021). Lakehouse: A new generation of open platforms that unify data warehousing and advanced analytics. *Proceedings of the 11th Annual Conference on Innovative Data Systems Research*. [Proceedings PDF](https://www.vldb.org/cidrdb/papers/2021/cidr2021_paper17.pdf) | Conference paper, Sections 2–3 | Directly accessible open file formats and transactional metadata are part of the described architecture. The paper's system benchmark concerns the authors' platform and workload. |
+| W3C2013PROV | Moreau, L., & Missier, P. (Eds.). (2013, April 30). *PROV-DM: The PROV data model*. World Wide Web Consortium. [Recommendation](https://www.w3.org/TR/2013/REC-prov-dm-20130430/) | W3C Recommendation, Sections 2 and 5 | Entities, activities, and derivation relationships provide a conceptual vocabulary. A vocabulary mapping alone leaves format conformance and exchange untested. |
+| Yagis2021Leakage | Yagis, E., Atnafu, S. W., García Seco de Herrera, A., Marzi, C., Scheda, R., Giannelli, M., Tessa, C., Citi, L., & Diciotti, S. (2021). Effect of data leakage in brain MRI classification using 2D convolutional neural networks. *Scientific Reports, 11*, 22544. [DOI](https://doi.org/10.1038/s41598-021-01681-w) | Peer-reviewed experiment, [Table 4 and Discussion](https://pmc.ncbi.nlm.nih.gov/articles/PMC8604922/) | Splitting slices can leak subject information and inflate performance. The magnitude observed applies to the reported MRI experiments. |
+
+## Project evidence inventory
 
 - Implementation: `src/thesis_ingest/` — inspect exact current behavior before describing it.
 - Orchestration: `dags/`, `src/thesis_ingest/workflows/`.

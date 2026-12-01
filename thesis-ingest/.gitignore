@@ -15,8 +15,8 @@ frontend/src-tauri/target/
 .pytest_cache/
 .ruff_cache/
 .vite/
-gold/
-silver/
+/gold/
+/silver/
 !src/thesis_ingest/silver/
 !src/thesis_ingest/silver/**
 src/thesis_ingest/silver/**/__pycache__/

@@ -1,6 +1,8 @@
 import csv
 import hashlib
 import re
+from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 
@@ -13,6 +15,45 @@ def subject_split(subject_id: str | None, version: str = "v1") -> str:
     if bucket < 85:
         return "validation"
     return "test"
+
+
+def audit_gold_splits(
+    records: Iterable[tuple[str, str | None, str | None, str | None, int | None]],
+) -> dict[str, str]:
+    """Return candidate failures and refuse to extend an inconsistent release."""
+    failures: dict[str, str] = {}
+    existing: set[str] = set()
+    by_digest: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for record_id, subject_id, digest, persisted_split, artifact_id in records:
+        if artifact_id is not None:
+            existing.add(record_id)
+        if not subject_id or not subject_id.strip():
+            failures[record_id] = "Gold requires a source subject identifier"
+            continue
+        expected = subject_split(subject_id)
+        if artifact_id is not None and persisted_split != expected:
+            failures[record_id] = "Existing Gold split differs from the subject split"
+        if not digest:
+            failures[record_id] = "Gold requires a catalogued Bronze source fingerprint"
+            continue
+        by_digest[digest][expected].add(record_id)
+
+    for partitions in by_digest.values():
+        if len(partitions) > 1:
+            existing_partitions = [
+                split for split, ids in partitions.items() if ids & existing
+            ]
+            for split, ids in partitions.items():
+                if existing_partitions == [split]:
+                    continue
+                for record_id in ids:
+                    failures[record_id] = "Identical recording content crosses subject splits"
+    if existing.intersection(failures):
+        raise ValueError(
+            "Existing Gold artifacts fail the split audit. Review the release and rebuild "
+            "Silver and Gold under a new processing version after correcting source metadata."
+        )
+    return failures
 
 
 def discover_icbhi_splits(root: Path) -> dict[str, str]:

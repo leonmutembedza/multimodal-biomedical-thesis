@@ -45,4 +45,4 @@ uv run multimodal-biomedical-pipeline process-gold bidmc --executor spark \
   --spark-driver-host host.docker.internal
 ```
 
-`local[*]` is also accepted as a Spark master for a local Spark smoke run. Distributed cluster mode requires shared Bronze/Silver/Gold paths and worker-reachable driver connectivity. Existing CLI local execution remains the simpler option for small runs.
+`local[*]` uses the available logical cores for a local Spark run. Use a fixed worker count such as `local[2]` to limit the resources required by a local validation. Distributed cluster mode requires shared Bronze/Silver/Gold paths and worker-reachable driver connectivity. [Spark master URL documentation](https://spark.apache.org/docs/3.5.8/submitting-applications.html#master-urls)

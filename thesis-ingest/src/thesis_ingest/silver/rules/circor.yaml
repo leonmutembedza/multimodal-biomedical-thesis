@@ -10,6 +10,7 @@ rules:
   - {id: record_transform, dimension: validity, severity: error}
   - {id: audio_nonempty, dimension: completeness, severity: error}
   - {id: audio_not_clipped, dimension: validity, severity: warn}
+  - {id: segmentation_empty_intervals, dimension: validity, severity: warn}
   - {id: segmentation_order, dimension: consistency, severity: warn}
   - {id: header_matches_audio, dimension: consistency, severity: warn}
   - {id: segmentation_cycle_order, dimension: consistency, severity: warn}

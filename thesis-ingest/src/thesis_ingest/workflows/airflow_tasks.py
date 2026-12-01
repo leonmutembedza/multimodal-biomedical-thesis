@@ -33,7 +33,7 @@ def prepare_bronze_source(dataset: str) -> dict[str, str]:
 
 def ingest_bronze_source(dataset: str, limit: int | None = None) -> dict[str, object]:
     validate_dataset(dataset)
-    result = ingest_source(dataset, limit=limit, prepared=True)
+    result = ingest_source(dataset, limit=limit)
     if result["status"] not in {"succeeded", "partial"}:
         raise RuntimeError(f"Bronze ingestion for {dataset} ended as {result['status']}")
     return result
@@ -102,17 +102,22 @@ def create_features_labels_and_splits_gold(
     return {"dataset": dataset, "version": version, "stage": "gold", **summary}
 
 
-def reconcile_gold(dataset: str, version: str = "v3") -> dict[str, object]:
+def reconcile_gold(dataset: str, register_task_id: str, version: str = "v3", **context) -> dict[str, object]:
+    task_instance = context.get("ti") or context.get("task_instance")
+    registered = task_instance.xcom_pull(task_ids=register_task_id) if task_instance else None
+    if not isinstance(registered, dict) or registered.get("dataset") != dataset or registered.get("version") != version:
+        raise RuntimeError(f"No matching Gold registration result for {dataset}/{version}")
+    run_id = registered["run_id"]
     with connect(get_settings().catalog_dsn) as conn:
         row = conn.execute(
             """SELECT status, records_expected, records_processed, records_failed
                FROM catalog.processing_run WHERE dataset_id=%s AND layer='gold'
-                 AND processing_version=%s ORDER BY started_at DESC LIMIT 1""",
-            (dataset, version),
+                 AND processing_version=%s AND processing_run_id=%s""",
+            (dataset, version, run_id),
         ).fetchone()
     if row is None:
         raise RuntimeError(f"No Gold processing run was recorded for {dataset}/{version}")
-    result = {"status": row[0], "expected": row[1], "processed": row[2], "failed": row[3]}
+    result = {"run_id": run_id, "status": row[0], "expected": row[1], "processed": row[2], "failed": row[3]}
     if row[0] not in {"succeeded", "partial"}:
         raise RuntimeError(f"Gold processing for {dataset} ended as {row[0]}")
     return result

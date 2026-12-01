@@ -1,4 +1,6 @@
+import json
 import logging
+from typing import Annotated
 
 import typer
 
@@ -159,6 +161,64 @@ def report():
     with connect(get_settings().catalog_dsn) as conn:
         rows = CatalogRepository(conn).report()
     typer.echo(_report_table(rows) if rows else "No datasets found.")
+
+
+@app.command("verify-gold")
+def verify_gold(dataset: str, version: str = "v3"):
+    """Verify all catalogued Gold artifact sizes and SHA-256 digests."""
+    from thesis_ingest.gold.validation import verify_gold_inventory
+    from thesis_ingest.storage import make_layer_storage
+
+    settings = get_settings()
+    storage = make_layer_storage(settings, "gold")
+    checked = failed = 0
+    with connect(settings.catalog_dsn) as conn:
+        for record_id, schema in CatalogRepository(conn).iter_gold_artifacts(dataset, version):
+            checked += 1
+            problems = verify_gold_inventory(storage, dataset, schema)
+            if problems:
+                failed += 1
+                for problem in problems:
+                    typer.echo(f"{record_id}: {_catalog_safe_error(problem, settings)}", err=True)
+    if not checked:
+        typer.echo(f"No catalogued Gold records for {dataset}/{version}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{dataset}/{version}: checked {checked} Gold records, {failed} failed")
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command("gold-coverage")
+def gold_coverage(
+    dataset: str, version: str = "v3",
+    require: Annotated[
+        list[str] | None, typer.Option("--require", help="Target that must be populated in every record and target row."),
+    ] = None,
+):
+    """Measure target coverage from the catalogued Gold files."""
+    from thesis_ingest.gold.validation import (
+        gold_target_coverage,
+        require_complete_targets,
+    )
+    from thesis_ingest.storage import make_layer_storage
+
+    settings = get_settings()
+    try:
+        with connect(settings.catalog_dsn) as conn:
+            report = gold_target_coverage(
+                make_layer_storage(settings, "gold"), dataset,
+                CatalogRepository(conn).iter_gold_artifacts(dataset, version),
+            )
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        typer.echo(_catalog_safe_error(exc, settings), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps({"dataset": dataset, "version": version, **report}, indent=2))
+    try:
+        require_complete_targets(report, require or [])
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
 
 @app.command("process-silver")
 def process_silver(

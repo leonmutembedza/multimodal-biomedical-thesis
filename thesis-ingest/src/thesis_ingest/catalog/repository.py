@@ -19,7 +19,11 @@ class CatalogRepository:
             for item in records:
                 subject_pk = None
                 if item.plan.subject_id:
-                    subject_pk = self.conn.execute("INSERT INTO catalog.subject(dataset_id,source_subject_id,attributes) VALUES (%s,%s,%s) ON CONFLICT(dataset_id,source_subject_id) DO UPDATE SET attributes=catalog.subject.attributes || EXCLUDED.attributes RETURNING subject_pk", (info.dataset_id, item.plan.subject_id, Jsonb(jsonable(item.attrs)))).fetchone()[0]
+                    excluded = {"dataset_metadata_sources"}
+                    if info.dataset_id == "butppg":
+                        excluded.update({"quality_label", "reference_hr_bpm", "subject_info"})
+                    subject_attrs = {key: value for key, value in item.attrs.items() if key not in excluded}
+                    subject_pk = self.conn.execute("INSERT INTO catalog.subject(dataset_id,source_subject_id,attributes) VALUES (%s,%s,%s) ON CONFLICT(dataset_id,source_subject_id) DO UPDATE SET attributes=catalog.subject.attributes || EXCLUDED.attributes RETURNING subject_pk", (info.dataset_id, item.plan.subject_id, Jsonb(jsonable(subject_attrs)))).fetchone()[0]
                 row = self.conn.execute("INSERT INTO catalog.record(dataset_id,subject_pk,source_record_id,modality,native_format,sampling_rate_hz,duration_s,channels,width_px,height_px,modality_attrs) VALUES (%s,%s,%s,%s::catalog.modality,%s,%s,%s,%s::text[],%s,%s,%s) ON CONFLICT(dataset_id,source_record_id) DO UPDATE SET subject_pk=EXCLUDED.subject_pk,native_format=EXCLUDED.native_format,sampling_rate_hz=EXCLUDED.sampling_rate_hz,duration_s=EXCLUDED.duration_s,channels=EXCLUDED.channels,width_px=EXCLUDED.width_px,height_px=EXCLUDED.height_px,modality_attrs=EXCLUDED.modality_attrs RETURNING record_pk", (info.dataset_id, subject_pk, item.plan.source_record_id, info.modality, item.plan.native_format, item.sampling_rate_hz, item.duration_s, item.channels or None, item.width_px, item.height_px, Jsonb(jsonable(item.attrs)))).fetchone()
                 for f in item.files:
                     self.conn.execute("INSERT INTO catalog.raw_file(record_pk,ingest_run_id,file_role,storage_uri,size_bytes,sha256,source_url,source_checksum_verified) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(storage_uri) DO UPDATE SET record_pk=EXCLUDED.record_pk,ingest_run_id=EXCLUDED.ingest_run_id,file_role=EXCLUDED.file_role,size_bytes=EXCLUDED.size_bytes,sha256=EXCLUDED.sha256,source_url=EXCLUDED.source_url,source_checksum_verified=EXCLUDED.source_checksum_verified,ingested_at=now()", (row[0], run_id, f.plan.role, f"bronze://{info.dataset_id}/{f.plan.rel_path}", f.size_bytes, f.sha256, f.plan.url, f.verified))
@@ -90,7 +94,7 @@ class CatalogRepository:
                  ON sr.dataset_id=r.dataset_id
                 AND sr.source_record_id=r.source_record_id
                 AND sr.processing_version=%s
-               WHERE r.dataset_id=%s AND left(r.source_record_id,1)<>'_'
+               WHERE r.dataset_id=%s AND substr(r.source_record_id,1,1)<>'_'
                GROUP BY r.source_record_id,s.source_subject_id,r.modality_attrs
                        ,sr.silver_uri
                ORDER BY r.source_record_id""",
@@ -129,7 +133,7 @@ class CatalogRepository:
                            (dataset_id,source_record_id,layer,metric_name,metric_value,
                             metric_status,details,processing_run_id)
                            VALUES (%s,%s,'silver',%s,%s,%s,%s,%s)
-                           ON CONFLICT ON CONSTRAINT uq_quality_metric_run_record
+                           ON CONFLICT (processing_run_id,dataset_id,source_record_id,layer,metric_name)
                            DO UPDATE SET metric_value=EXCLUDED.metric_value,
                                          metric_status=EXCLUDED.metric_status,
                                          details=EXCLUDED.details""",
@@ -137,6 +141,28 @@ class CatalogRepository:
                          metric.get("value"), metric["status"],
                          Jsonb(jsonable(metric.get("details", {}))), run_id),
                     )
+
+    def gold_split_inputs(self, dataset_id, version):
+        rows = self.conn.execute(
+            """SELECT sr.source_record_id, sub.source_subject_id, f.sha256, g.split, g.gold_pk, sr.metadata
+               FROM catalog.silver_record sr
+               LEFT JOIN catalog.subject sub ON sub.subject_pk = sr.subject_pk
+               LEFT JOIN catalog.raw_file f ON f.storage_uri = sr.bronze_uri
+               LEFT JOIN catalog.gold_artifact g
+                 ON g.dataset_id = sr.dataset_id AND g.source_record_id = sr.source_record_id
+                 AND g.feature_version = sr.processing_version
+               WHERE sr.dataset_id=%s AND sr.processing_version=%s AND sr.status='complete'
+               ORDER BY sr.source_record_id""",
+            (dataset_id, version),
+        ).fetchall()
+        return [
+            (record, subject, (
+                f"packed-waveform:{metadata['packed_waveform_sha256']}"
+                if digest and isinstance(metadata, dict) and metadata.get("packed_waveform_sha256")
+                else digest
+            ), split, gold_pk)
+            for record, subject, digest, split, gold_pk, metadata in rows
+        ]
 
     def gold_candidates(self, dataset_id, version):
         return self.conn.execute(
@@ -154,6 +180,14 @@ class CatalogRepository:
                ORDER BY source_record_id""",
             (dataset_id, version, version),
         ).fetchall()
+
+    def iter_gold_artifacts(self, dataset_id: str, version: str):
+        return iter(self.conn.execute(
+            """SELECT source_record_id, feature_schema
+               FROM catalog.gold_artifact WHERE dataset_id=%s AND feature_version=%s
+               ORDER BY source_record_id""",
+            (dataset_id, version),
+        ))
 
     def save_gold_manifest(self, run_id, dataset_id, version, rows):
         with self.conn.transaction():
@@ -179,7 +213,7 @@ class CatalogRepository:
                            (dataset_id,source_record_id,layer,metric_name,metric_value,
                             metric_status,details,processing_run_id)
                            VALUES (%s,%s,'gold',%s,%s,%s,%s,%s)
-                           ON CONFLICT ON CONSTRAINT uq_quality_metric_run_record
+                           ON CONFLICT (processing_run_id,dataset_id,source_record_id,layer,metric_name)
                            DO UPDATE SET metric_value=EXCLUDED.metric_value,
                                          metric_status=EXCLUDED.metric_status,
                                          details=EXCLUDED.details""",

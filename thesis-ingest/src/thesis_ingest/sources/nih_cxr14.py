@@ -75,27 +75,37 @@ class NIHCXR14Source(Source):
             marker.write_text(str(count), encoding="utf-8")
             if not ctx.settings.nih_keep_archives: archive.unlink(missing_ok=True)
         self.root = root; self.labels = {r.get("Image Index", ""): r for r in csv.DictReader(meta.open(encoding="utf-8-sig", newline=""))}
+        self.label_source = ctx.metadata_reference("nih_cxr14", "Data_Entry_2017_v2020.csv", "image_labels")
         self.splits = {}
         self.bounding_boxes = {}
+        self.split_sources = {}
+        self.box_sources = {}
         entries = ctx.storage.dataset_files("nih_cxr14")
         split_files = [(rel, path) for rel, path in entries if "/" not in rel and ("train_val_list" in path.name.lower() or path.name.lower() == "test_list.txt")]
-        for _, path in split_files:
+        for relative, path in split_files:
             label = "test" if "test" in path.name.lower() else "train_val"
-            self.splits.update({Path(line.strip()).name: label for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines() if line.strip()})
+            reference = ctx.metadata_reference("nih_cxr14", relative, "source_split")
+            for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+                if line.strip():
+                    name = Path(line.strip()).name
+                    self.splits[name] = label
+                    self.split_sources[name] = reference
         bbox_files = [(rel, path) for rel, path in entries if "/" not in rel and "bbox" in path.name.lower() and path.suffix.lower() == ".csv"]
-        for _, path in bbox_files:
+        for relative, path in bbox_files:
+            reference = ctx.metadata_reference("nih_cxr14", relative, "bounding_boxes")
             with path.open(newline="", encoding="utf-8-sig", errors="replace") as stream:
                 for row in csv.DictReader(stream):
                     name = row.get("Image Index") or row.get("image") or row.get("image_index")
                     if name:
                         self.bounding_boxes.setdefault(name, []).append(row)
+                        self.box_sources.setdefault(name, {})[relative] = reference
         if not split_files:
             logger.warning("NIH source listing contains no official train_val_list/test_list files; Silver split remains null")
         if not bbox_files:
             logger.info("NIH source listing contains no bounding-box CSV; no box annotations will be emitted")
 
     def plan(self, ctx):
-        metadata = [FilePlan("Data_Entry_2017_v2020.csv", None, role="label")]
+        metadata = [FilePlan("Data_Entry_2017_v2020.csv", LABEL_URL, role="label")]
         entries = ctx.storage.dataset_files("nih_cxr14")
         for rel_path, path in entries:
             if "/" not in rel_path and path.name != "Data_Entry_2017_v2020.csv" and (
@@ -107,6 +117,10 @@ class NIHCXR14Source(Source):
         for rel_path, image in ((rel, path) for rel, path in entries if rel.startswith("images/") and path.suffix.lower() == ".png"):
             row = self.labels.get(image.name, {})
             findings = row.get("Finding Labels", "").split("|") if row else []
+            sources = [self.label_source] if row else []
+            if image.name in self.split_sources:
+                sources.append(self.split_sources[image.name])
+            sources.extend(self.box_sources.get(image.name, {}).values())
             attrs = {
                 "finding_labels": findings,
                 "finding_multihot": [label in findings for label in NIH_FINDINGS],
@@ -121,10 +135,11 @@ class NIHCXR14Source(Source):
                 "pixel_spacing_y": row.get("y]"),
                 "split": self.splits.get(image.name),
                 "bounding_boxes": self.bounding_boxes.get(image.name, []),
+                "dataset_metadata_sources": sources,
             }
             yield RecordPlan(image.stem, row.get("Patient ID"), [FilePlan(rel_path, None, role="image")], "png", attrs, "image")
 
     def enrich(self, plan, paths):
-        image = next(iter(paths.values()), None)
+        image = next((path for relative, path in paths.items() if relative.lower().endswith(".png")), None)
         if image:
             header = read_png_header(image); plan.attrs.update({"width_px": header["width_px"], "height_px": header["height_px"], "png_bit_depth": header["bit_depth"], "png_color_type": header["color_type"]})

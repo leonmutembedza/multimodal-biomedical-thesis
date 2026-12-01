@@ -30,13 +30,15 @@ def test_signal_gap_splitting_and_preprocessing():
 
 def test_audio_transform_preserves_channels_amplitude_and_resamples():
     time = np.arange(8000) / 8000
-    samples = np.column_stack((np.sin(2 * np.pi * 100 * time), np.sin(2 * np.pi * 100 * time)))
+    tone = np.sin(2 * np.pi * 100 * time)
+    samples = np.column_stack((0.2 * tone, 0.6 * tone))
     output, rate, metrics = preprocess_audio(samples, 8000, 4000, 50, 1800)
     assert output.shape == (4000, 2)
     assert rate == 4000
     assert metrics["normalized"] is False
     assert metrics["n_channels"] == 2
-    assert np.max(np.abs(output[:, 0])) == pytest.approx(1.0, abs=1e-5)
+    np.testing.assert_allclose(output[:, 1], 3 * output[:, 0], atol=1e-6)
+    assert np.max(np.abs(output[400:-400, 0])) == pytest.approx(0.2, rel=0.02)
 
 
 def test_image_transform_produces_gray_uint8():
@@ -99,7 +101,7 @@ def test_silver_api_trigger_targets_silver_airflow_dag(monkeypatch):
 
 def test_audio_discovery_keeps_only_audio_and_merges_circor_patient_txt(tmp_path):
     patient_info = tmp_path / "50782.txt"
-    patient_info.write_text("Murmur: Present\nAge: Child\n", encoding="utf-8")
+    patient_info.write_text("50782 1 4000\n#Murmur: Unknown\n#Outcome: Normal\n#Age: Child\n", encoding="utf-8")
     audio = tmp_path / "50782_AV.wav"
     audio.write_bytes(b"fixture")
     files = (
@@ -110,7 +112,8 @@ def test_audio_discovery_keeps_only_audio_and_merges_circor_patient_txt(tmp_path
     metadata_record = BronzeRecord("circor", "_metadata", None, "audio", {}, {}, (files[0],))
     result = CirCorAdapter().discover([recording, metadata_record])
     assert len(result) == 1
-    assert result[0].subject_attributes["murmur"] == "Present"
+    assert result[0].subject_attributes["murmur"] == "Unknown"
+    assert result[0].subject_attributes["outcome"] == "Normal"
 
 
 @pytest.mark.skipif(

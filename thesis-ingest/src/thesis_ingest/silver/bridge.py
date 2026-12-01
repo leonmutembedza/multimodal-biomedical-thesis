@@ -32,6 +32,7 @@ def _atomic_csv(path: Path, fields: list[str], rows: list[dict[str, Any]]) -> No
 def materialize_gold_inputs(
     results: list[EntityResult], dataset_id: str, silver_root: Path,
     version: str, run_id: str, source_records: dict[str, Any],
+    provenance_uri: str | None = None,
 ) -> list[dict[str, Any]]:
     """Write stable record-level artifacts and catalog metadata from promoted entities."""
     partition = Path("tables") / "versions" / version / "runs" / run_id
@@ -66,8 +67,8 @@ def materialize_gold_inputs(
                 if not entity.fs_silver or entity.fs_silver <= 0 or not values:
                     continue
                 channel = entity.channel_name or f"channel_{index + 1}"
-                key = f"{channel}_segment_{index + 1}"
-                path = signal_dir / f"{_safe_component(key)}.csv"
+                key = f"segment_{index + 1}"
+                path = signal_dir / f"{key}.csv"
                 start_s = float(entity.metrics.get("segment_start_s", 0.0))
                 _atomic_csv(path, ["timestamp_s", channel], [
                     {"timestamp_s": start_s + sample_index / entity.fs_silver, channel: value}
@@ -140,11 +141,11 @@ def materialize_gold_inputs(
             primary_file = source_record.files[0] if source_record.files else None
         if primary_file is None:
             raise ValueError(f"{dataset_id}/{record_id}: no Bronze file is linked to the Silver entity")
-        attrs = {**source_record.attributes, **source_record.subject_attributes}
+        attrs = {**source_record.subject_attributes, **source_record.attributes}
         attrs.update(metadata)
         if annotation_path:
             attrs["annotations_path"] = annotation_path
-        attrs["modality_attrs"] = {**source_record.attributes, **source_record.subject_attributes}
+        attrs["modality_attrs"] = {**source_record.subject_attributes, **source_record.attributes}
         quality_metrics = []
         for item in result.dq_results:
             value = item.measured_value if isinstance(item.measured_value, (int, float)) else None
@@ -156,6 +157,14 @@ def materialize_gold_inputs(
             "source_record_id": record_id,
             "subject_id": source_record.patient_id,
             "bronze_uri": primary_file.uri,
+            "packed_waveform_sha256": metadata.get("packed_waveform_sha256"),
+            "bronze_sources": [
+                {"uri": file.uri, "sha256": file.sha256, "role": file.role}
+                for file in source_record.files
+            ],
+            "dataset_metadata_sources": source_record.attributes.get("dataset_metadata_sources", []),
+            "silver_run_id": run_id,
+            "silver_run_provenance_uri": provenance_uri,
             "silver_uri": f"silver://{dataset_id}/{primary_artifact}",
             "artifact_path": primary_artifact,
             "artifact_format": "png" if modality == "image" else "csv" if modality == "ppg" else "wav",

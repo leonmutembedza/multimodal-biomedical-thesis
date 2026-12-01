@@ -140,7 +140,7 @@ def overview() -> dict[str, Any]:
         else:
             datasets = conn.execute(
                 """SELECT d.dataset_id,d.name,d.modality,d.access_tier,d.source_version,
-                          count(DISTINCT r.record_pk) FILTER (WHERE left(r.source_record_id,1) <> '_') records,
+                          count(DISTINCT r.record_pk) FILTER (WHERE substr(r.source_record_id,1,1) <> '_') records,
                           count(f.file_pk) files,coalesce(sum(f.size_bytes),0) bytes,
                           latest.status,latest.files_expected,latest.files_ingested,latest.files_failed,
                           latest.started_at
@@ -188,7 +188,7 @@ def overview() -> dict[str, Any]:
         ).fetchall()
         lineage = conn.execute(
             """SELECT d.dataset_id,
-                      (SELECT count(*) FROM catalog.record r WHERE r.dataset_id=d.dataset_id AND left(r.source_record_id,1)<>'_') bronze,
+                      (SELECT count(*) FROM catalog.record r WHERE r.dataset_id=d.dataset_id AND substr(r.source_record_id,1,1)<>'_') bronze,
                       (SELECT count(DISTINCT s.recording_id) FROM catalog.silver_entities s WHERE s.dataset_id=d.dataset_id AND s.qc_status<>'fail') silver,
                       (SELECT count(DISTINCT g.source_record_id) FROM catalog.gold_artifact g WHERE g.dataset_id=d.dataset_id) gold,
                       (SELECT count(DISTINCT m.source_record_id) FROM catalog.v_ml_ready_records m WHERE m.dataset_id=d.dataset_id) ml_ready
@@ -294,7 +294,7 @@ def dataset_records(dataset_id: str, limit: int = 100, offset: int = 0, search: 
         pattern = f"%{search}%"
         total = conn.execute(
             """SELECT count(*) FROM catalog.record r LEFT JOIN catalog.subject s ON s.subject_pk=r.subject_pk
-               WHERE r.dataset_id=%s AND left(r.source_record_id,1)<>'_'
+               WHERE r.dataset_id=%s AND substr(r.source_record_id,1,1)<>'_'
                  AND (%s='' OR r.source_record_id ILIKE %s OR coalesce(s.source_subject_id,'') ILIKE %s)""",
             (dataset_id, search, pattern, pattern),
         ).fetchone()[0]
@@ -303,7 +303,7 @@ def dataset_records(dataset_id: str, limit: int = 100, offset: int = 0, search: 
                       r.duration_s,r.width_px,r.height_px,r.modality_attrs,
                       (SELECT count(*) FROM catalog.raw_file f WHERE f.record_pk=r.record_pk) file_count
                FROM catalog.record r LEFT JOIN catalog.subject s ON s.subject_pk=r.subject_pk
-               WHERE r.dataset_id=%s AND left(r.source_record_id,1)<>'_'
+               WHERE r.dataset_id=%s AND substr(r.source_record_id,1,1)<>'_'
                  AND (%s='' OR r.source_record_id ILIKE %s OR coalesce(s.source_subject_id,'') ILIKE %s)
                ORDER BY r.source_record_id LIMIT %s OFFSET %s""",
             (dataset_id, search, pattern, pattern, limit, offset),

@@ -20,10 +20,17 @@ class SilverCatalog:
 
     def processed_bronze_file_ids(self, dataset_id: str, version: str) -> set[str]:
         rows = self.connection.execute(
-            "SELECT DISTINCT bronze_file_id::text FROM catalog.silver_entities WHERE dataset_id=%s AND processing_version=%s",
+            "SELECT DISTINCT bronze_file_id FROM catalog.silver_entities WHERE dataset_id=%s AND processing_version=%s",
             (dataset_id, version),
         ).fetchall()
-        return {row[0] for row in rows}
+        return {str(row[0]) for row in rows}
+
+    def published_parameter_hashes(self, dataset_id: str, version: str) -> set[str]:
+        rows = self.connection.execute(
+            "SELECT DISTINCT params_hash FROM catalog.silver_entities WHERE dataset_id=%s AND processing_version=%s",
+            (dataset_id, version),
+        ).fetchall()
+        return {str(row[0]).strip() for row in rows}
 
     def start_run(self, dataset_id: str, mode: str, version: str, params_hash: str) -> str:
         return str(self.connection.execute(
@@ -38,7 +45,7 @@ class SilverCatalog:
                       sub.attributes,f.file_pk::text,f.storage_uri,f.sha256,f.file_role
                FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
                LEFT JOIN catalog.subject sub ON sub.subject_pk=r.subject_pk
-               WHERE r.dataset_id=%s AND left(r.source_record_id,1)<>'_' ORDER BY r.source_record_id,f.file_role,f.storage_uri""",
+               WHERE r.dataset_id=%s AND substr(r.source_record_id,1,1)<>'_' ORDER BY r.source_record_id,f.file_role,f.storage_uri""",
             (dataset_id,),
         ).fetchall()
 

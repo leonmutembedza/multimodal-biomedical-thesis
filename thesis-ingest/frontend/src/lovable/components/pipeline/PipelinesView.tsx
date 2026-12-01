@@ -172,7 +172,7 @@ export function PipelinesView({
               [`select_${taskKey}`, "Select dataset"],
               [`discover_silver_${taskKey}`, "Discover Silver"],
               [`${({ ppg: "build_signal_features_labels_and_splits", audio: "build_audio_features_labels_and_splits", image: "build_image_model_input_labels_and_splits" } as const)[modality]}_${taskKey}`, "Build ML features"],
-              [`register_gold_${taskKey}`, "Register Gold"],
+              [`register_gold_${taskKey}`, "Verify & register Gold"],
               [`reconcile_gold_${taskKey}`, "Reconcile Gold"],
             ];
 

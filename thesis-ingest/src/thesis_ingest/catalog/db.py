@@ -111,9 +111,6 @@ class SQLiteConnection:
         self.raw.execute("PRAGMA foreign_keys=ON")
         self.raw.execute("PRAGMA busy_timeout=30000")
         self.raw.create_function("to_regclass", 1, self._to_regclass)
-        # PostgreSQL's LEFT(string, length) scalar function is used by the
-        # catalog queries to exclude pseudo-records. SQLite uses substr().
-        self.raw.create_function("left", 2, self._left)
 
     @staticmethod
     def _to_regclass(name: str | None):
@@ -121,12 +118,6 @@ class SQLiteConnection:
             return None
         value = str(name).replace('"', "")
         return value if value.startswith("catalog.") else f"catalog.{value}"
-
-    @staticmethod
-    def _left(value: Any, length: int | None):
-        if value is None or length is None:
-            return None
-        return str(value)[: int(length)]
 
     @staticmethod
     def adapt_params(params):

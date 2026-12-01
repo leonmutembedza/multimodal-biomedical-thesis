@@ -1,7 +1,9 @@
 import csv
 import gzip
 import hashlib
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ from PIL import Image
 from thesis_ingest.gold.records import _audio_gold, _image_gold, _ppg_gold
 from thesis_ingest.silver.adapters.datasets import (
     BIDMCAdapter,
+    BUTPPGAdapter,
     ICBHIAdapter,
     VitalDBAdapter,
 )
@@ -42,7 +45,10 @@ def test_wfdb_ppg_adapter_preserves_source_labels_and_signal_units(tmp_path):
     files = [_file(tmp_path / "test.hea", "ppg_header", "1"),
              _file(tmp_path / "test.dat", "ppg_waveform", "2")]
     attrs = {"quality_label": 1, "reference_hr_bpm": 72}
-    record = _record("bidmc", "ppg", "test", "subject1", files, attrs)
+    record = replace(
+        _record("bidmc", "ppg", "test", "subject1", files, attrs),
+        subject_attributes={"quality_label": 0, "reference_hr_bpm": 110},
+    )
     params = {"processing_version": "v1", "low_hz": 0.5, "high_hz": 8.0,
               "target_fs": 100, "min_segment_s": 1.0}
     result = BIDMCAdapter().transform(record, params, _context(tmp_path))
@@ -50,6 +56,31 @@ def test_wfdb_ppg_adapter_preserves_source_labels_and_signal_units(tmp_path):
     assert result.entities[0].units == "mV"
     assert result.entities[0].fs_silver == 100
     assert result.entities[0].metadata["quality_label"] == 1
+    assert result.entities[0].metadata["reference_hr_bpm"] == 72
+
+
+def test_packed_butppg_fingerprint_tracks_decoded_waveform(tmp_path, monkeypatch):
+    header = tmp_path / "test.hea"
+    payload = tmp_path / "test.dat"
+    header.touch()
+    payload.write_bytes(b"same digital samples")
+    files = [_file(header, "ppg_header", "1"), _file(payload, "ppg_waveform", "2")]
+    params = {"processing_version": "v1", "low_hz": 0.5, "high_hz": 8.0,
+              "target_fs": None, "min_segment_s": 1.0}
+    original = np.sin(np.arange(300) / 5)
+
+    def fingerprint(record_id, values):
+        decoded = SimpleNamespace(
+            fs=30, sig_name=[""] * 300, units=["a.u."] * 300,
+            p_signal=values[None, :], file_name=["test.dat"] * 300,
+        )
+        monkeypatch.setattr(wfdb, "rdrecord", lambda *args, **kwargs: decoded)
+        record = _record("butppg", "ppg", record_id, record_id, files)
+        result = BUTPPGAdapter().transform(record, params, _context(tmp_path))
+        return result.entities[0].metadata["packed_waveform_sha256"]
+
+    assert fingerprint("a", original) == fingerprint("b", original.copy())
+    assert fingerprint("a", original) != fingerprint("b", original * 2)
 
 
 def test_vitaldb_missing_rows_split_without_collapsing_timestamps(tmp_path):
@@ -63,6 +94,17 @@ def test_vitaldb_missing_rows_split_without_collapsing_timestamps(tmp_path):
     assert len(result.entities) == 2
     assert [entity.metrics["segment_start_s"] for entity in result.entities] == [0.0, 0.2]
     assert all(entity.metrics["source_gap_fraction"] > 0 for entity in result.entities)
+
+
+def test_vitaldb_waveform_grid_preserves_blank_sample_positions(tmp_path):
+    path = tmp_path / "track.csv"
+    path.write_text("Time,PLETH\n0,0.2\n0.1,0.3\n,\n,0.4\n0.4,0.5\n", encoding="utf-8")
+    record = _record("vitaldb", "ppg", "case1_tid1", "1", [_file(path, "waveform", "1")])
+    params = {"processing_version": "v1", "low_hz": 0.2, "high_hz": 4.0,
+              "target_fs": None, "min_segment_s": 0.05}
+    result = VitalDBAdapter().transform(record, params, _context(tmp_path))
+    assert [entity.n_samples for entity in result.entities] == [2, 2]
+    np.testing.assert_allclose([entity.metrics["segment_start_s"] for entity in result.entities], [0, 0.3])
 
 
 def test_audio_preprocessing_preserves_channels_and_amplitude():
@@ -124,22 +166,33 @@ def test_ppg_gold_keeps_targets_out_of_feature_table(tmp_path):
 
 def test_audio_and_image_gold_emit_separate_targets_and_box_status(tmp_path):
     audio_path = tmp_path / "audio.wav"
-    frames = np.column_stack((np.sin(np.arange(8000) / 10) * 0.2,
-                              np.cos(np.arange(8000) / 12) * 0.4)).astype("float32")
+    frames = np.column_stack((np.sin(np.arange(12000) / 10) * 0.2,
+                              np.cos(np.arange(12000) / 12) * 0.4)).astype("float32")
     sf.write(audio_path, frames, 4000, subtype="FLOAT")
     annotation_path = tmp_path / "annotations.csv"
     annotation_path.write_text("start_s,end_s,cycle_label,crackles,wheezes\n0,1,,1,0\n", encoding="utf-8")
     result = _audio_gold("audio1", audio_path, tmp_path / "audio-features.csv",
-                         {"sampling_rate_hz": 4000}, {"diagnosis": "COPD"},
+                         {"sampling_rate_hz": 4000, "audio_invalid_intervals": [[1.1, 1.4]]},
+                         {"diagnosis": "COPD", "subject_info": {"Murmur": "Unknown", "Outcome": "Normal"}},
                          [{"start_s": 0, "end_s": 1, "crackles": 1, "wheezes": 0}], 1.0)
     with (tmp_path / result["features_csv"]).open(newline="") as handle:
         features = next(csv.DictReader(handle))
     with (tmp_path / result["targets_csv"]).open(newline="") as handle:
-        targets = next(csv.DictReader(handle))
+        targets, unlabelled = csv.DictReader(handle)
     assert "diagnosis" not in features
+    assert "murmur" not in features and "outcome" not in features
     assert len(result["feature_schema"]["features_per_channel"]) == 17
     assert "channel_2_rms" in features
     assert targets["diagnosis"] == "COPD"
+    assert targets["murmur"] == "Unknown"
+    assert targets["outcome"] == "Normal"
+    assert targets["crackle_cycle_count"] == "1"
+    assert targets["wheeze_cycle_count"] == "0"
+    assert unlabelled["crackle_cycle_count"] == unlabelled["wheeze_cycle_count"] == ""
+    with (tmp_path / result["window_validity_csv"]).open(newline="") as handle:
+        assert [(row["valid"], row["reason"]) for row in csv.DictReader(handle)] == [
+            ("1", ""), ("0", "invalid_source_samples"), ("1", ""),
+        ]
 
     image_path = tmp_path / "image.png"
     Image.fromarray(np.arange(64, dtype=np.uint16).reshape(8, 8) * 1000).save(image_path)
@@ -149,3 +202,28 @@ def test_audio_and_image_gold_emit_separate_targets_and_box_status(tmp_path):
     assert image_result["mask_artifact"] is None
     assert image_result["mask_status"] == "source_has_boxes_only"
     assert image_result["annotations_csv"] == "bounding-boxes.csv"
+
+
+def test_gold_boxes_follow_decoded_pixels_and_integer_padding(tmp_path):
+    source = tmp_path / "source.png"
+    Image.new("L", (8, 5), 255).save(source)
+    attrs = {
+        "original_width": 2048, "original_height": 1024,
+        "bounding_boxes": [
+            {"x": 0, "y": 0, "w": 8, "h": 5},
+            {"x": -1, "y": 0, "w": 2, "h": 1},
+            {"x": float("nan"), "y": 0, "w": 2, "h": 1},
+        ],
+    }
+    gold = tmp_path / "gold"
+    result = _image_gold("record", source, gold, attrs, 9, "v1")
+    geometry = result["feature_schema"]["geometry"]
+    assert geometry["source_size"] == [8, 5]
+    assert geometry["resized_size"] == [9, 6]
+    assert geometry["padding_origin_xy"] == [0, 1]
+    assert result["feature_schema"]["bounding_box_counts"] == {"declared": 3, "accepted": 1, "rejected": 2}
+    with Image.open(gold / result["model_image"]) as image:
+        assert image.getbbox() == (0, 1, 9, 7)
+    with (gold / result["annotations_csv"]).open(newline="") as handle:
+        box, = csv.DictReader(handle)
+    assert [float(box[key]) for key in ("model_x_px", "model_y_px", "model_width_px", "model_height_px")] == [0, 1, 9, 6]

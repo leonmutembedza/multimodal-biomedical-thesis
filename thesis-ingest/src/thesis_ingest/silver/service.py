@@ -18,6 +18,7 @@ import yaml
 from thesis_ingest.catalog.db import connect
 from thesis_ingest.catalog.repository import CatalogRepository
 from thesis_ingest.config import get_settings
+from thesis_ingest.processing.provenance import write_run_provenance
 from thesis_ingest.silver.adapters.registry import definitions, make_adapter
 from thesis_ingest.silver.backends import LocalBackend, SparkBackend
 from thesis_ingest.silver.bridge import materialize_gold_inputs
@@ -72,6 +73,10 @@ def _paths_for_uri(uri: str, dataset_id: str, mode: str, spark_master: str | Non
 def _records(dataset_id: str, mode: str, rows: list[tuple], spark_master: str | None = None) -> list[BronzeRecord]:
     grouped: dict[str, dict[str, Any]] = {}
     for record_id, patient_id, modality, attrs, subject_attrs, file_id, uri, checksum, role in rows:
+        if dataset_id == "butppg" and isinstance(subject_attrs, dict):
+            # Legacy catalog rows copied recording labels into the shared subject row.
+            subject_attrs = {key: value for key, value in subject_attrs.items()
+                             if key not in {"quality_label", "reference_hr_bpm", "subject_info"}}
         item = grouped.setdefault(record_id, {
             "dataset_id": dataset_id, "record_id": record_id,
             "patient_id": str(patient_id) if patient_id is not None else None,
@@ -133,11 +138,19 @@ def run_silver_pipeline(
     config = _dataset_config(dataset_id)
     params = _params(dataset_id, processing_version)
     definition_hash_input = {"processing": params, "definition": config}
+    configured_error_rate = (config.get("run") or {}).get("max_error_rate", settings.silver_max_error_rate)
+    has_gate_override = "SILVER_MAX_ERROR_RATE" in os.environ
+    max_error_rate = float(settings.silver_max_error_rate if has_gate_override else configured_error_rate)
+    if has_gate_override or "max_error_rate" not in (config.get("run") or {}):
+        definition_hash_input["max_error_rate"] = max_error_rate
     params_hash = hashlib.sha256(json.dumps(definition_hash_input, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     with SilverCatalog.open() as conn:
         catalog = SilverCatalog(conn)
         rows = catalog.bronze_rows(dataset_id)
         processed = catalog.processed_bronze_file_ids(dataset_id, processing_version)
+        published_hashes = catalog.published_parameter_hashes(dataset_id, processing_version)
+    if published_hashes and published_hashes != {params_hash}:
+        raise ValueError(f"{dataset_id}/{processing_version} already contains Silver artifacts with different parameters; use a new processing version")
     records = adapter.discover(_records(dataset_id, mode, rows, effective_spark_master))
     source_records = {record.record_id: record for record in records}
     candidates = [record for record in records if (_primary_file(record) is None or _primary_file(record).file_id not in processed)]
@@ -164,6 +177,15 @@ def run_silver_pipeline(
     spark_backend = None
     try:
         promoted_root = silver_root
+        provenance_root = Path(spark_root) if mode == "spark" else silver_root
+        provenance_uri = write_run_provenance(
+            provenance_root, "silver", dataset_id, run_id, processing_version, mode,
+            {**definition_hash_input, "params_sha256": params_hash, "max_error_rate": max_error_rate,
+             "input_record_count": len(candidates), "record_limit": limit,
+             "local_workers": (workers or settings.silver_workers) if mode == "local" else None,
+             "spark_executors": (spark_executors or settings.spark_executors) if mode == "spark" else None,
+             "spark_partitions": (spark_partitions or settings.spark_partitions) if mode == "spark" else None},
+        )
         if mode == "local":
             backend = LocalBackend(workers or settings.silver_workers)
             results = backend.run(candidates, dataset_id, params, context, dq)
@@ -183,8 +205,6 @@ def run_silver_pipeline(
         quarantine_count = sum(bool(result.quarantine_reason) for result in results)
         warning_count = sum(1 for result in results for item in result.dq_results if not item.passed and item.severity == "warn")
         error_rate = quarantine_count / max(len(candidates), 1)
-        configured_error_rate = (config.get("run") or {}).get("max_error_rate", settings.silver_max_error_rate)
-        max_error_rate = float(settings.silver_max_error_rate if "SILVER_MAX_ERROR_RATE" in os.environ else configured_error_rate)
         promoted = error_rate <= max_error_rate
         if promoted:
             if mode == "local":
@@ -193,6 +213,7 @@ def run_silver_pipeline(
                 writer.promote(spark_backend.spark, stage, dataset_id, processing_version, run_id)
             gold_inputs = materialize_gold_inputs(
                 results, dataset_id, promoted_root, processing_version, run_id, source_records,
+                provenance_uri=provenance_uri,
             )
             _register_gold_inputs(dataset_id, processing_version, gold_inputs,
                                   len(candidates), quarantine_count, run_id)

@@ -34,17 +34,26 @@ class ICBHISource(Source):
                         dest = target / path.name
                         if not dest.exists() or dest.stat().st_size != path.stat().st_size: shutil.copyfile(path, dest)
         self.root = target; self.diagnosis = {}; self.demographics = {}
-        self.files = [path for _, path in ctx.storage.dataset_files("icbhi")]
-        for path in self.files:
+        entries = ctx.storage.dataset_files("icbhi")
+        self.files = [path for _, path in entries]
+        self.diagnosis_sources = {}
+        self.demographic_sources = {}
+        for relative, path in entries:
             lower = path.name.lower()
             if "diagnos" in lower:
+                reference = ctx.metadata_reference("icbhi", relative, "diagnosis_labels")
                 for line in path.read_text(errors="replace").splitlines():
                     fields = [part.strip() for part in line.replace(",", " ").split()]
-                    if len(fields) >= 2: self.diagnosis[fields[0]] = fields[1]
+                    if len(fields) >= 2:
+                        self.diagnosis[fields[0]] = fields[1]
+                        self.diagnosis_sources[fields[0]] = reference
             elif "demographic" in lower:
+                reference = ctx.metadata_reference("icbhi", relative, "demographics")
                 with path.open(newline="", errors="replace") as f:
                     for row in csv.reader(f):
-                        if row and row[0].strip().isdigit(): self.demographics[row[0].strip()] = row[1:]
+                        if row and row[0].strip().isdigit():
+                            self.demographics[row[0].strip()] = row[1:]
+                            self.demographic_sources[row[0].strip()] = reference
     def plan(self, ctx):
         files = sorted(self.files, key=lambda path: path.name)
         metadata = [FilePlan(p.name, None, role="metadata") for p in files if "diagnos" in p.name.lower() or "demographic" in p.name.lower() or "train" in p.name.lower() or "test" in p.name.lower()]
@@ -57,6 +66,10 @@ class ICBHISource(Source):
             m = self.pattern.match(rid); attrs = {"location": m.group("loc"), "mode": m.group("mode"), "equipment": m.group("equip")}
             if m.group("pid") in self.diagnosis: attrs["diagnosis"] = self.diagnosis[m.group("pid")]
             if m.group("pid") in self.demographics: attrs["demographics"] = self.demographics[m.group("pid")]
+            attrs["dataset_metadata_sources"] = [
+                references[m.group("pid")] for references in (self.diagnosis_sources, self.demographic_sources)
+                if m.group("pid") in references
+            ]
             yield RecordPlan(rid, m.group("pid"), fps, "wav", attrs, "audio")
     def enrich(self, plan, paths):
         wav = next((p for p in paths.values() if p.suffix.lower()==".wav"), None)

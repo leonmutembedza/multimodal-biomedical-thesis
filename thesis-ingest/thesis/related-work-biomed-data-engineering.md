@@ -1,0 +1,23 @@
+# Related work on biomedical data engineering
+
+Primary sources and the scope of each claim are recorded in the [source ledger](source-ledger.md). The sources below motivate design and evaluation choices for the thesis artifact.
+
+## Data quality in biomedical research
+
+Kahn et al. (2016) organize electronic health record data quality around conformance, completeness, and plausibility. Their framework distinguishes verification against constraints and expectations available within the system from validation against external references. The thesis adapts this vocabulary to multimodal artifacts. A readable image or a correctly formed sampling timestamp is a conformance check. The proportion of available reference labels is a completeness measure. Repeated content or implausible time ordering can prompt plausibility checks. The framework supplies the categories. Dataset documentation, fixtures, and independently reviewed domain evidence are required to justify rules and thresholds for each modality. [Original article, Table 1 and Discussion](https://pmc.ncbi.nlm.nih.gov/articles/PMC5051581/)
+
+Kahn et al. (2015) recommend documenting data capture, transformations, and both general and analysis-specific data characterization in distributed clinical networks. Applied to this project, a release should report the population it actually processed, exclusions and missingness, and how source labels survive transformation. For example, a valid feature schema and a matching output checksum cannot establish that reference heart-rate targets remain available. Target coverage needs its own numerator, denominator, and source comparison. The article addresses secondary use of clinical and administrative data. Its reporting principles inform this evaluation, while modality-specific acceptance criteria come from the project protocol. [Original article, Results and Table 1](https://pmc.ncbi.nlm.nih.gov/articles/PMC4434997/)
+
+## Layered storage and provenance
+
+Armbrust et al. (2021) describe a lakehouse in which open-format files support direct access and a transactional metadata layer provides capabilities such as table versioning. The thesis adopts a layered organization for preserved inputs, standardized entities, and model-oriented outputs. Its file manifests and separate metadata catalog provide artifact-level inventory and version references. The published lakehouse architecture is the comparison point for separate capabilities such as transactional tables and concurrent updates. Benchmark results from the CIDR paper describe the platform and workload evaluated by its authors. [CIDR proceedings paper, Sections 2–3](https://www.vldb.org/cidrdb/papers/2021/cidr2021_paper17.pdf)
+
+The W3C PROV data model gives names to entities, activities, and derivations. In this project, a Bronze file and a Gold feature table can be described as entities, and a recorded processing run as an activity linking identifiable inputs to outputs. The thesis can evaluate those links by asking whether each released artifact resolves to its exact antecedents and whether their recorded digests match. Formal PROV interoperability would require a separately defined mapping and conformance exercise. [W3C PROV-DM, Sections 2 and 5](https://www.w3.org/TR/2013/REC-prov-dm-20130430/)
+
+## Partitioning derived data
+
+Yagis et al. (2021) found that splitting brain MRI slices independently could inflate classification accuracy. Their experiment with randomized labels showed that slices from the same person crossing partition boundaries could produce strong apparent performance even in the absence of meaningful labels. The study motivates keeping each subject's derived artifacts in one partition and checking repeated content across partitions. Its results describe brain MRI classification under the tested conditions. The thesis evaluates the partition assignments for waveform windows, audio windows, and chest radiographs directly. [Original article, Table 4 and Discussion](https://pmc.ncbi.nlm.nih.gov/articles/PMC8604922/)
+
+## Thesis contribution to evaluate
+
+The thesis asks whether one engineering pipeline can expose shared quality, lineage, and release rules across modalities while preserving the distinct data and annotation semantics of each source. A demonstration requires denominated results per dataset, independent checks of artifact integrity and annotation transfer, and a replay or recovery test. The scope of the contribution is the implemented artifact and its evaluation. A claim that comparable systems are absent would require a wider documented search across biomedical data platforms, waveform and auscultation preprocessing, and image pipelines.

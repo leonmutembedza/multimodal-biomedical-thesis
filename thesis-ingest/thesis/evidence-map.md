@@ -9,9 +9,31 @@ This map separates current repository evidence from claims that still require ex
 | Apply data-quality-aware Silver transformations | `src/thesis_ingest/silver/`, `src/thesis_ingest/silver/rules/`, `docs/transformations/README.md` | The repository implements modality adapters, transforms, quality checks, quarantine, and versioned outputs. | Per-rule rationale and thresholds from literature/domain sources; test/evaluation results; reproducible run IDs and counts. |
 | Produce modality-specific Gold data for downstream ML | `src/thesis_ingest/gold/records.py`, `src/thesis_ingest/services/processing.py`, `docs/transformations/` | Gold code creates modality-dependent feature/target/annotation artifacts; image bounding boxes remain boxes and are not represented as pixel masks. | Empirical correctness checks, schema examples, label availability by dataset, validation against independent tools or expert annotations where appropriate. |
 | Orchestrate visible, repeatable processing | `dags/`, `src/thesis_ingest/workflows/`, `docs/airflow-task-graph-plan.md`, `docs/spark-processing.md` | Repository contains Airflow DAG definitions and local/Spark execution paths. | Airflow task-run evidence, retry/failure behavior, DAG screenshots/logs, and controlled local-vs-Spark measurements. |
-| Evaluate system effectiveness and performance | No complete evaluation report identified in inspected docs | No numerical effectiveness or performance result is asserted in this draft. | Define protocol, environment, baselines, measures, repetitions, exclusions, and collect run evidence. |
-| Establish scientific need and prior art | `docs/transformations/` and architecture materials are design documentation, not a complete literature review | The repository motivates the artifact but does not establish a scholarly research gap by itself. | Search/read primary papers and authoritative dataset, data-quality, lakehouse, and reproducibility sources; synthesize them with accurate citations. |
+| Evaluate system effectiveness and performance | [ML readiness validation record](ml-readiness-evidence.md) | Scoped local results establish observed file integrity, target transfer, partition assignments, and selected failure recovery. | Fix the final protocol and input cohorts, capture controlled environments and repetitions, and complete pending modality and deployment checks. |
+| Establish scientific need and prior art | [Related work synthesis](related-work-biomed-data-engineering.md) and [source ledger](source-ledger.md) | Primary literature motivates distinct quality dimensions, transparent transformation reporting, subject partitioning, and derivation tracking. | Extend dataset-specific and modality-specific coverage before characterizing the wider literature gap. |
 | Meet institutional thesis requirements | `AGENTS.md` records that institution/supervisor rules take precedence | No specific thesis formatting regulation is claimed. | Obtain current faculty template, rubric, citation requirements, and supervisor-approved research question. |
+
+## Current implementation snapshot
+
+The repository currently exposes the processing-version default as `v3` in the Silver service, CLI, workflow task functions, and Airflow DAG configuration. The Silver service promotes accepted entities and materializes record-level inputs for Gold through `src/thesis_ingest/silver/bridge.py`; Gold feature construction is implemented in `src/thesis_ingest/gold/records.py`. This is a code-level observation, not evidence that a complete v3 run has succeeded for every dataset. The thesis should report the exact commit, configuration, run identifiers, and counts used for any results.
+
+The current working tree also contains both PostgreSQL and SQLite catalog support. The catalog backend selected for an evaluation must be recorded explicitly, including the migration version and whether the catalog was imported from PostgreSQL. This distinction matters when comparing local reproducibility with the earlier Aiven-backed deployment.
+
+## Proposed evaluation record
+
+The following minimum record should be created for each reported experiment before results are written into the thesis:
+
+| Record field | Required content |
+|---|---|
+| Run identity | Dataset, layer, processing version, run ID, code revision, and start/end time |
+| Environment | Operating system, Python/package lock state, CPU/RAM, Spark mode and cluster configuration when applicable |
+| Inputs | Dataset release, source manifest/checksum, record/file counts, and inclusion/exclusion rules |
+| Configuration | Worker count, window sizes, sampling parameters, quality thresholds, and storage/catalog settings with secrets removed |
+| Outcomes | Expected, processed, quarantined, failed, and missing counts; elapsed time; throughput and resource measurements where evaluated |
+| Artifacts | Catalog report, logs, schemas, quality summary, and reproducible command or DAG run reference |
+| Interpretation | Objective addressed, uncertainty/limitations, and whether the criterion passed; no clinical conclusion unless separately validated |
+
+This record is a proposed protocol, not an observed result. TODO: implement or collect the corresponding run artifact for each final evaluation condition.
 
 ## Evidence handling rules
 

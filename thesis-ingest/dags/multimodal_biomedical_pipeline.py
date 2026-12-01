@@ -17,6 +17,7 @@ MODALITY_SOURCES = {
 }
 SILVER_STEPS = {"ppg": "transform_quality_gate_and_promote_signal", "audio": "transform_quality_gate_and_promote_audio", "image": "transform_quality_gate_and_promote_image"}
 GOLD_STEPS = {"ppg": "build_signal_features_labels_and_splits", "audio": "build_audio_features_labels_and_splits", "image": "build_image_model_input_labels_and_splits"}
+PROCESSING_VERSION = "{{ dag_run.conf.get('processing_version', 'v3') }}"
 
 
 def source_is_selected(source: str, **context: object) -> bool:
@@ -75,7 +76,7 @@ def _pipeline_dag(dag_id: str, stage: str) -> DAG:
                 discover = PythonOperator(
                     task_id=f"discover_bronze_{task_key}",
                     python_callable=tasks.discover_silver_inputs,
-                    op_kwargs={"dataset": source},
+                    op_kwargs={"dataset": source, "version": PROCESSING_VERSION},
                     dag=dag,
                 )
                 action = PythonOperator(
@@ -86,14 +87,14 @@ def _pipeline_dag(dag_id: str, stage: str) -> DAG:
                         "executor": "{{ dag_run.conf.get('execution_mode', dag_run.conf.get('executor', 'local')) }}",
                         "spark_master": "{{ dag_run.conf.get('spark_master', 'local[*]') }}",
                         "spark_driver_host": "{{ dag_run.conf.get('spark_driver_host', '') }}",
-                        "version": "{{ dag_run.conf.get('processing_version', 'v3') }}",
+                        "version": PROCESSING_VERSION,
                     },
                     dag=dag,
                 )
                 reconcile = PythonOperator(
                     task_id=f"reconcile_silver_{task_key}",
                     python_callable=tasks.reconcile_silver,
-                    op_kwargs={"dataset": source},
+                    op_kwargs={"dataset": source, "version": PROCESSING_VERSION},
                     dag=dag,
                 )
                 gate >> discover >> action >> reconcile
@@ -101,7 +102,7 @@ def _pipeline_dag(dag_id: str, stage: str) -> DAG:
                 discover = PythonOperator(
                     task_id=f"discover_silver_{task_key}",
                     python_callable=tasks.discover_gold_inputs,
-                    op_kwargs={"dataset": source},
+                    op_kwargs={"dataset": source, "version": PROCESSING_VERSION},
                     dag=dag,
                 )
                 action = PythonOperator(
@@ -109,9 +110,10 @@ def _pipeline_dag(dag_id: str, stage: str) -> DAG:
                     python_callable=tasks.create_features_labels_and_splits_gold,
                     op_kwargs={
                         "dataset": source,
-                        "executor": "{{ dag_run.conf.get('executor', 'local') }}",
+                        "executor": "{{ dag_run.conf.get('execution_mode', dag_run.conf.get('executor', 'local')) }}",
                         "spark_master": "{{ dag_run.conf.get('spark_master', 'local[*]') }}",
                         "spark_driver_host": "{{ dag_run.conf.get('spark_driver_host', '') }}",
+                        "version": PROCESSING_VERSION,
                     },
                     dag=dag,
                 )
@@ -124,7 +126,7 @@ def _pipeline_dag(dag_id: str, stage: str) -> DAG:
                 reconcile = PythonOperator(
                     task_id=f"reconcile_gold_{task_key}",
                     python_callable=tasks.reconcile_gold,
-                    op_kwargs={"dataset": source},
+                    op_kwargs={"dataset": source, "version": PROCESSING_VERSION, "register_task_id": register.task_id},
                     dag=dag,
                 )
                 gate >> discover >> action >> register >> reconcile

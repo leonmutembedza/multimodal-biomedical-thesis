@@ -35,8 +35,8 @@ def prepare_source(dataset: str) -> dict[str, str]:
     return {"dataset": dataset, "prepared": "true"}
 
 
-def ingest_source(dataset: str, limit: int | None = None, workers: int | None = None, prepared: bool = False) -> dict[str, object]:
-    """Ingest one prepared dataset and commit its catalog rows."""
+def ingest_source(dataset: str, limit: int | None = None, workers: int | None = None) -> dict[str, object]:
+    """Load source metadata in this process and commit the ingested catalog rows."""
     settings = get_settings()
     source = make(dataset)
     with httpx.Client(
@@ -45,7 +45,7 @@ def ingest_source(dataset: str, limit: int | None = None, workers: int | None = 
         headers={"User-Agent": "multimodal-biomedical-pipeline/0.1"},
     ) as client, connect(settings.catalog_dsn) as conn:
         ctx = IngestContext(settings, client, make_storage(settings))
-        summary = run_ingest(source, ctx, CatalogRepository(conn), limit, workers, prepared=prepared)
+        summary = run_ingest(source, ctx, CatalogRepository(conn), limit, workers)
     return {
         "dataset": dataset,
         "run_id": summary.run_id,

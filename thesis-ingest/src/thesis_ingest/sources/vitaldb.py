@@ -20,6 +20,8 @@ class VitalDBSource(Source):
         self.root = root
         self.trks_path = paths["trks.csv"]
         self.cases = {r.get("caseid", ""): r for r in csv.DictReader(paths["cases.csv"].open(newline="", encoding="utf-8"))}
+        self.tracks_source = ctx.metadata_reference("vitaldb", "meta/trks.csv", "track_index")
+        self.cases_source = ctx.metadata_reference("vitaldb", "meta/cases.csv", "case_metadata")
     def plan(self, ctx):
         meta = [FilePlan("meta/cases.csv", None, role="label"), FilePlan("meta/trks.csv", None, role="label")]
         yield RecordPlan("_metadata", None, meta, "csv", modality="ppg")
@@ -28,8 +30,14 @@ class VitalDBSource(Source):
         for row in rows:
             case, tid = row["caseid"], row["tid"]
             rel = f"tracks/{case}_{tid}.csv"
-            yield RecordPlan(f"case{case}_{tid}", case, [FilePlan(rel, f"https://api.vitaldb.net/{tid}", role="waveform")], "csv", attrs={"subject_info": self.cases.get(case, {})}, modality="ppg")
+            sources = [self.tracks_source]
+            if case in self.cases:
+                sources.append(self.cases_source)
+            attrs = {"subject_info": self.cases.get(case, {}), "dataset_metadata_sources": sources}
+            yield RecordPlan(f"case{case}_{tid}", case, [FilePlan(rel, f"https://api.vitaldb.net/{tid}", role="waveform")], "csv", attrs=attrs, modality="ppg")
     def enrich(self, plan, paths):
+        if plan.source_record_id == "_metadata":
+            return
         path = next(iter(paths.values()), None)
         if not path: return
         opener = gzip.open if path.read_bytes()[:2] == b"\x1f\x8b" else open
