@@ -30,7 +30,19 @@ wait_for() {
     port_ready "$url" && { echo "$name ready at $url"; return 0; }
     sleep 1
   done
-  echo "$name did not become ready at $url. Check logs under $RUNTIME." >&2
+  echo "$name did not become ready at $url." >&2
+  if [[ "$name" == "Dashboard" && -f "$WEB_PID" ]]; then
+    local pid
+    pid="$(cat "$WEB_PID")"
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "Vite process $pid is still running; check the bind address or port." >&2
+    else
+      echo "Vite process $pid exited before responding." >&2
+    fi
+    tail -n 40 "$WEB_LOG" >&2 || true
+  else
+    echo "Check logs under $RUNTIME." >&2
+  fi
   return 1
 }
 
@@ -59,7 +71,7 @@ case "$action" in
       echo "Dashboard API already running."
     fi
     if ! port_ready http://127.0.0.1:5173/; then
-      nohup frontend/node_modules/.bin/vite --host 0.0.0.0 >"$WEB_LOG" 2>&1 </dev/null &
+      nohup setsid bash -c 'cd "$1" && exec ./node_modules/.bin/vite --host 0.0.0.0 --strictPort' _ "$ROOT/frontend" >"$WEB_LOG" 2>&1 </dev/null &
       echo "$!" > "$WEB_PID"
     else
       echo "Dashboard frontend already running."
