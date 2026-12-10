@@ -13,6 +13,10 @@ OHIF_COMPOSE=(docker compose -f docker-compose.ohif.yml)
 
 usage() { echo "Usage: $0 [start|stop|status]"; }
 port_ready() { curl --silent --fail --max-time 2 "$1" >/dev/null 2>&1; }
+http_status() { curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 "$1" 2>/dev/null || true; }
+port_pids() {
+  ss -H -ltnp 'sport = :5173' 2>/dev/null | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | sort -u
+}
 stop_pidfile() {
   local file="$1" name="$2" pid
   if [[ -f "$file" ]]; then
@@ -70,11 +74,31 @@ case "$action" in
     else
       echo "Dashboard API already running."
     fi
-    if ! port_ready http://127.0.0.1:5173/; then
+    dashboard_status="$(http_status http://127.0.0.1:5173/)"
+    if [[ "$dashboard_status" =~ ^2[0-9][0-9]$ ]]; then
+      echo "Dashboard already responding on port 5173 (HTTP $dashboard_status)."
+    else
+      for pid in $(port_pids); do
+        command_line="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+        if [[ "$command_line" == *"$ROOT/frontend/node_modules"* ]]; then
+          echo "Stopping stale project Vite process $pid before restart."
+          kill "$pid" 2>/dev/null || true
+        else
+          echo "Port 5173 is occupied by another process${command_line:+: $command_line}." >&2
+          echo "Stop that process or use its existing dashboard, then rerun this script." >&2
+          exit 1
+        fi
+      done
+      for _ in {1..10}; do
+        [[ -z "$(port_pids)" ]] && break
+        sleep 1
+      done
+      if [[ -n "$(port_pids)" ]]; then
+        echo "Port 5173 is still occupied after stopping the stale Vite process." >&2
+        exit 1
+      fi
       nohup setsid bash -c 'cd "$1" && exec ./node_modules/.bin/vite --host 0.0.0.0 --strictPort' _ "$ROOT/frontend" >"$WEB_LOG" 2>&1 </dev/null &
       echo "$!" > "$WEB_PID"
-    else
-      echo "Dashboard frontend already running."
     fi
 
     wait_for http://127.0.0.1:8000/api/health "Dashboard API"
