@@ -4,6 +4,7 @@ bronze/
 *.part
 ca.pem
 __pycache__/
+.openclaw/
 *.py[cod]
 graphify-out/
 frontend/node_modules/
@@ -25,5 +26,6 @@ airflow-backup.sql
 catalog.db
 catalog.db-shm
 catalog.db-wal
+catalog.db*
 *.sqlite
 *.sqlite3

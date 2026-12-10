@@ -11,7 +11,7 @@ Sources checked for the initial writing guidance. This is not yet a full literat
 
 ## Verified sources for related work
 
-Read on 2026-12-01. The locators identify where the claims used in the draft are supported.
+Read on 2026-12-01; repository evidence was rechecked on 2026-12-03. The locators identify where the claims used in the draft are supported.
 
 | Key | Full citation | Type and locator | Supported claim and limitation |
 |---|---|---|---|
@@ -22,6 +22,8 @@ Read on 2026-12-01. The locators identify where the claims used in the draft are
 | Yagis2021Leakage | Yagis, E., Atnafu, S. W., García Seco de Herrera, A., Marzi, C., Scheda, R., Giannelli, M., Tessa, C., Citi, L., & Diciotti, S. (2021). Effect of data leakage in brain MRI classification using 2D convolutional neural networks. *Scientific Reports, 11*, 22544. [DOI](https://doi.org/10.1038/s41598-021-01681-w) | Peer-reviewed experiment, [Table 4 and Discussion](https://pmc.ncbi.nlm.nih.gov/articles/PMC8604922/) | Splitting slices can leak subject information and inflate performance. The magnitude observed applies to the reported MRI experiments. |
 
 ## Project evidence inventory
+
+The current repository revision is `468e920`. This revision identifies the implementation snapshot used for the current draft; it does not replace run identifiers or result manifests.
 
 - Implementation: `src/thesis_ingest/` — inspect exact current behavior before describing it.
 - Orchestration: `dags/`, `src/thesis_ingest/workflows/`.

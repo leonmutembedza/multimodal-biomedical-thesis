@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+THREAD_ID="01a22e78-ef52-7bd2-b0b6-81ee243dacbd"
+CODEX_BIN="$(command -v codex || true)"
+
+if [ -z "$CODEX_BIN" ]; then
+    echo "Thesis chat update skipped: codex CLI is not on PATH." >&2
+    exit 0
+fi
+
+COMMIT="$(git rev-parse HEAD)"
+SUBJECT="$(git show -s --format=%s HEAD)"
+SUMMARY="$(git show --stat --oneline --summary --no-renames HEAD)"
+PROMPT="A new repository commit was created. Review this committed change for thesis relevance and reconcile the thesis materials in thesis/ with implementation evidence. Update the objective-to-evidence map, methods/implementation description, source ledger, and limitations only where this commit provides support. Do not edit application code, make another commit, or claim unmeasured results. Commit: $COMMIT. Subject: $SUBJECT. Change summary: $SUMMARY"
+
+# Do not delay or fail the user's commit if the app server is unavailable.
+(
+    "$CODEX_BIN" queue --thread "$THREAD_ID" --message "$PROMPT" --resume \
+        >/dev/null 2>&1 || echo "Thesis chat update could not be queued for commit $COMMIT." >&2
+) </dev/null >/dev/null 2>&1 &
+exit 0

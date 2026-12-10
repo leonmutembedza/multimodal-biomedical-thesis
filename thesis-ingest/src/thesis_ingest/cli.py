@@ -5,7 +5,11 @@ from typing import Annotated
 import typer
 
 from thesis_ingest.catalog.db import connect, is_sqlite_dsn
-from thesis_ingest.catalog.migrate import import_postgres_catalog, migrate
+from thesis_ingest.catalog.migrate import (
+    import_postgres_catalog,
+    import_sqlite_catalog,
+    migrate,
+)
 from thesis_ingest.catalog.repository import CatalogRepository
 from thesis_ingest.catalog.verify import verify
 from thesis_ingest.config import get_settings
@@ -123,6 +127,21 @@ def db_import_postgres():
     except Exception as exc:
         # Never echo the source URI or credentials in CLI output.
         typer.echo(f"Catalog import failed ({type(exc).__name__}); check source connectivity and catalog migrations.", err=True)
+        raise typer.Exit(1) from exc
+    for table, count in counts.items():
+        typer.echo(f"{table}: {count}")
+
+@db_app.command("import-sqlite")
+def db_import_sqlite(source_path: str = "catalog.db"):
+    """Copy the previous local SQLite catalog into the configured PostgreSQL catalog."""
+    settings = get_settings()
+    try:
+        counts = import_sqlite_catalog(source_path, settings.catalog_dsn)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    except Exception as exc:
+        typer.echo(f"Catalog import failed ({type(exc).__name__}); check the target catalog and migrations.", err=True)
         raise typer.Exit(1) from exc
     for table, count in counts.items():
         typer.echo(f"{table}: {count}")

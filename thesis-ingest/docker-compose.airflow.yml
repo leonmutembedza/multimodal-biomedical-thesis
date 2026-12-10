@@ -1,6 +1,22 @@
 services:
+  catalog-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${CATALOG_DB_USER:-catalog}
+      POSTGRES_PASSWORD: ${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}
+      POSTGRES_DB: ${CATALOG_DB_NAME:-catalog}
+    ports: ["127.0.0.1:5434:5432"]
+    volumes: [catalog-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CATALOG_DB_USER:-catalog} -d ${CATALOG_DB_NAME:-catalog}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
   airflow-db:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
@@ -11,15 +27,17 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
   airflow-init:
     build:
       context: .
       dockerfile: Dockerfile.airflow
-    # Match the official Airflow image user. On Linux, make the host bronze
-    # directory writable first: sudo chown -R 50000:0 bronze.
+    # Match the official Airflow image user. Prepare writable bind-mounted outputs for UID 50000.
     user: "50000:0"
     depends_on:
       airflow-db:
+        condition: service_healthy
+      catalog-db:
         condition: service_healthy
     env_file: [.env]
     environment:
@@ -37,7 +55,7 @@ services:
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
-      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_DSN: postgresql://${CATALOG_DB_USER:-catalog}:${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}@catalog-db:5432/${CATALOG_DB_NAME:-catalog}?sslmode=disable
       CATALOG_SOURCE_DSN: ""
     volumes:
       - ./dags:/opt/airflow/dags
@@ -46,13 +64,19 @@ services:
       - ./silver:/data/silver
       - ./gold:/data/gold
       - airflow-home:/home/airflow
-    command: bash -c "set -e; airflow db migrate"
+    command: bash -c "set -e; airflow db migrate; python -m thesis_ingest db migrate"
+
   airflow-scheduler:
     build:
       context: .
       dockerfile: Dockerfile.airflow
     user: "50000:0"
+    restart: unless-stopped
     depends_on:
+      airflow-db:
+        condition: service_healthy
+      catalog-db:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     env_file: [.env]
@@ -70,7 +94,7 @@ services:
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
-      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_DSN: postgresql://${CATALOG_DB_USER:-catalog}:${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}@catalog-db:5432/${CATALOG_DB_NAME:-catalog}?sslmode=disable
       CATALOG_SOURCE_DSN: ""
     volumes:
       - ./dags:/opt/airflow/dags
@@ -85,12 +109,18 @@ services:
       - "37101:37101"
       - "37102:37102"
       - "37103:37103"
+
   airflow-dag-processor:
     build:
       context: .
       dockerfile: Dockerfile.airflow
     user: "50000:0"
+    restart: unless-stopped
     depends_on:
+      airflow-db:
+        condition: service_healthy
+      catalog-db:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     env_file: [.env]
@@ -105,19 +135,25 @@ services:
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
       PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
-      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_DSN: postgresql://${CATALOG_DB_USER:-catalog}:${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}@catalog-db:5432/${CATALOG_DB_NAME:-catalog}?sslmode=disable
       CATALOG_SOURCE_DSN: ""
     volumes:
       - ./dags:/opt/airflow/dags
       - .:/opt/multimodal-biomedical-pipeline
       - airflow-home:/home/airflow
     command: airflow dag-processor
+
   airflow-api-server:
     build:
       context: .
       dockerfile: Dockerfile.airflow
     user: "50000:0"
+    restart: unless-stopped
     depends_on:
+      airflow-db:
+        condition: service_healthy
+      catalog-db:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     env_file: [.env]
@@ -132,13 +168,15 @@ services:
       AIRFLOW__CORE__HOSTNAME_CALLABLE: thesis_ingest.airflow_host.task_log_hostname
       AIRFLOW_TASK_LOG_HOSTNAME: airflow-scheduler
       PYTHONPATH: /opt/multimodal-biomedical-pipeline/src
-      CATALOG_DSN: sqlite:////opt/multimodal-biomedical-pipeline/catalog.db
+      CATALOG_DSN: postgresql://${CATALOG_DB_USER:-catalog}:${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}@catalog-db:5432/${CATALOG_DB_NAME:-catalog}?sslmode=disable
       CATALOG_SOURCE_DSN: ""
     volumes:
       - .:/opt/multimodal-biomedical-pipeline
       - airflow-home:/home/airflow
     command: airflow api-server --port 8080
     ports: ["8080:8080"]
+
 volumes:
+  catalog-db:
   airflow-db:
   airflow-home:

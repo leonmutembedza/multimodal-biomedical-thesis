@@ -164,8 +164,8 @@ def run_silver_pipeline(
     with SilverCatalog.open() as conn:
         catalog = SilverCatalog(conn)
         run_id = catalog.start_run(dataset_id, mode, processing_version, params_hash)
-    staging_root = (Path(posixpath.join(spark_root.rstrip("/"), "_staging", dataset_id, run_id))
-                    if mode == "spark" else silver_root / "_staging" / dataset_id / run_id)
+    staging_root = (Path(posixpath.join(spark_root.rstrip("/"), dataset_id, "_staging", run_id))
+                    if mode == "spark" else silver_root / dataset_id / "_staging" / run_id)
     silver_uri_prefix = f"silver://{dataset_id}/tables/versions/{processing_version}/runs/{run_id}"
     context = {
         "run_id": run_id, "params_hash": params_hash, "processed_at": run_at,

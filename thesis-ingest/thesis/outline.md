@@ -68,6 +68,8 @@
 6.5 Failure/recovery and lineage evaluation — TODO.
 6.6 Results with denominators, exclusions, uncertainty, and evidence references — TODO.
 
+The current working evidence record for this chapter is `thesis/ml-readiness-evidence.md`. Report Bronze rehashing, Silver acceptance, Gold artifact verification, target transfer, split audits, and Airflow local-test results as separate evidence classes with their run IDs and denominators.
+
 ## 7. Discussion
 
 7.1 Findings relative to each objective.
@@ -92,3 +94,16 @@
 - TODO: official thesis template, required section names/order, citation style, language, length, title wording, assessment rubric, and submission format.
 - TODO: final research question and evaluation acceptance criteria.
 - TODO: evaluation runs and datasets that can be used and reported under their licenses and access terms.
+
+## Literature-to-requirement bridge
+
+The related-work chapter should end by converting literature findings into requirements that can be evaluated in the artifact:
+
+| Evidence-led requirement | Design consequence | Planned evaluation evidence |
+|---|---|---|
+| Report data quality using explicit dimensions and context, rather than a single unexplained score (Kahn2016Harmonized; Kahn2015Transparent) | Keep rule-level quality results, missingness, exclusions, and thresholds attached to processing runs | Rule-level summaries, denominators, and quarantine/reconciliation records |
+| Preserve accessible formats and metadata that support analytics (Armbrust2021Lakehouse) | Separate immutable Bronze inputs from versioned Silver and Gold artifacts and retain logical lineage URIs | Repeated lookup and rerun checks, artifact manifests, and schema inspection |
+| Represent derivation between entities and processing activities (W3C2013PROV) | Record source-to-derived relationships, processing versions, and run identifiers | Lineage queries that connect a Gold artifact to its Silver and Bronze inputs |
+| Prevent subject information leakage in downstream evaluation (Yagis2021Leakage) | Use subject-aware splits and report the split key and version | Split audit and duplicate-subject checks before any model experiment |
+
+This bridge is a planning artifact, not proof that the requirements have been met. TODO: add the final code revision, test/run identifiers, and measured outcomes after the evaluation is executed.

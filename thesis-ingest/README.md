@@ -65,9 +65,17 @@ uv run multimodal-biomedical-pipeline db migrate
 uv run multimodal-biomedical-pipeline db ping
 ```
 
-`CATALOG_DSN=sqlite:///catalog.db` stores the metadata in the ignored local `catalog.db` file. Airflow containers point to the same file through the project bind mount. Airflow's own scheduler metadata database remains a separate PostgreSQL service. The catalog stores logical `bronze://dataset/relative/path` URIs, never absolute data paths.
+The catalog runs in its own local PostgreSQL 16 Docker service, separate from Airflow's metadata database. The catalog is published only on `127.0.0.1:5434`; Airflow containers connect over the Compose network. Set a private `CATALOG_DB_PASSWORD` and matching `CATALOG_DSN` in `.env`. The catalog stores logical `bronze://dataset/relative/path` URIs, never absolute data paths.
 
-If the old PostgreSQL catalog URI was preserved as `CATALOG_SOURCE_DSN`, copy its rows into SQLite once with `uv run multimodal-biomedical-pipeline db migrate` and `uv run multimodal-biomedical-pipeline db import-postgres`. The import is additive and does not modify the PostgreSQL source. Keep the source URI only until the import succeeds, then remove `CATALOG_SOURCE_DSN` from `.env`.
+On Linux, Airflow runs as UID 50000. Create the dataset output directory with ownership for that container user before running Silver or Gold (for example, `sudo install -d -o 50000 -g 0 -m 0775 silver/bidmc`). Start the catalog and apply schema migrations with:
+
+```bash
+docker compose -f docker-compose.airflow.yml up -d catalog-db
+uv run multimodal-biomedical-pipeline db migrate
+uv run multimodal-biomedical-pipeline db ping
+```
+
+When moving an existing local SQLite catalog, keep a backup and run `uv run multimodal-biomedical-pipeline db import-sqlite catalog.db` once after updating `.env` to the PostgreSQL DSN. The import is additive; it does not delete or alter the SQLite source. Airflow's init service applies catalog migrations automatically on startup.
 
 ## Commands
 
@@ -133,4 +141,4 @@ For Airflow 3, set distinct random values for `AIRFLOW_API_AUTH_JWT_SECRET` and 
 
 ## Verification
 
-Offline tests: `uv run pytest -q`; lint: `uv run ruff check src tests`. PostgreSQL compatibility integration tests require `TEST_CATALOG_DSN` and an available database; the default application catalog is local SQLite.
+Offline tests: `uv run pytest -q`; lint: `uv run ruff check src tests`. PostgreSQL integration tests require `TEST_CATALOG_DSN` and an available database. For local development, use the Docker catalog service and its `CATALOG_DSN` from `.env`.

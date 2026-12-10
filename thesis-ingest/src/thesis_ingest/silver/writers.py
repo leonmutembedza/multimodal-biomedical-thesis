@@ -29,7 +29,7 @@ class LocalParquetWriter:
             import pyarrow.parquet as pq
         except ImportError as exc:
             raise RuntimeError("Local Silver Parquet output requires PyArrow; install the project dependencies with `uv sync`") from exc
-        root = self.silver_root / "_staging" / dataset_id / run_id
+        root = self.silver_root / dataset_id / "_staging" / run_id
         root.mkdir(parents=True, exist_ok=True)
         accepted_image_ids = {entity.image_id for entity in entities if entity.image_id}
         image_root = root / "images"
@@ -124,7 +124,7 @@ class SparkParquetWriter:
         from pyspark.sql import functions as F
         from pyspark.sql import types as T
 
-        path = f"{self.spark_root}/_staging/{dataset_id}/{run_id}"
+        path = f"{self.spark_root}/{dataset_id}/_staging/{run_id}"
         reason_type = T.ArrayType(T.StringType())
         accepted = dataframe.filter(~F.col("error_record") & (F.size(F.from_json("reasons_json", reason_type)) == 0))
         record_columns = [name for name in dataframe.columns if name not in {

@@ -206,7 +206,7 @@ export default function LovableDashboard() {
   }, [refresh]);
 
   useEffect(() => {
-    if (page !== "Trigger ingestion" || !pipelineRunId || !apiConnected) return;
+    if (!["Trigger ingestion", "Running pipelines"].includes(page) || !pipelineRunId || !apiConnected) return;
     let stopped = false;
     let timer: number | undefined;
     const controller = new AbortController();
@@ -608,6 +608,17 @@ export default function LovableDashboard() {
               pipelineRunKind={pipelineRunKind}
               pipelineTasks={pipelineTasks}
               pipelineTaskError={pipelineTaskError}
+              onSelectRun={(run) => {
+                const kind = run.dag_id.replace("thesis_", "") as "ingestion" | "silver" | "gold";
+                const dataset = String(run.conf.dataset ?? "all");
+                setPipelineDagId(run.dag_id);
+                setPipelineRunId(run.dag_run_id);
+                setPipelineRunDataset(dataset);
+                setPipelineRunKind(["ingestion", "silver", "gold"].includes(kind) ? kind : "ingestion");
+                setPipelineTasks([]);
+                setPipelineTaskError("");
+                setTaskRefresh((value) => value + 1);
+              }}
               onTrigger={(d, p, ex, sm, sdh) => void trigger(d, p, ex, sm, sdh)}
               onTaskRefresh={() => setTaskRefresh((value) => value + 1)}
             />

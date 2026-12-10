@@ -19,6 +19,19 @@ The repository currently exposes the processing-version default as `v3` in the S
 
 The current working tree also contains both PostgreSQL and SQLite catalog support. The catalog backend selected for an evaluation must be recorded explicitly, including the migration version and whether the catalog was imported from PostgreSQL. This distinction matters when comparing local reproducibility with the earlier Aiven-backed deployment.
 
+## Preliminary-results provenance
+
+The current draft reports preliminary local results only because they are summarized in the repository's [ML-readiness validation record](ml-readiness-evidence.md). Before publication, each row in the results table must be traceable to the underlying run outputs and code revision:
+
+| Draft claim | Current evidence location | Publication condition |
+|---|---|---|
+| BIDMC file and recording reconciliation | `thesis/ml-readiness-evidence.md` and the referenced catalog/reconciliation outputs | Preserve the run ID, processing version, catalog backend, and code revision with the result |
+| BUT PPG integrity and target coverage | `thesis/ml-readiness-evidence.md` and source annotation replay notes | Retain the source CSV identity and distinguish the corrected replay from the earlier blank-target release |
+| CirCor integrity and label agreement | `thesis/ml-readiness-evidence.md` | State the selected-record subset and do not generalize to the full corpus |
+| NIH image integrity and bounding-box fixture | `thesis/ml-readiness-evidence.md` | Clearly separate real-image verification from the synthetic geometry fixture |
+
+These are provenance checks for the draft, not additional experimental results. TODO: attach or archive the referenced machine-readable outputs and verify that each cited count can be reproduced from them.
+
 ## Proposed evaluation record
 
 The following minimum record should be created for each reported experiment before results are written into the thesis:

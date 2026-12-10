@@ -11,6 +11,57 @@ import {
 } from "@/lib/pipeline-types";
 import { StateBadge } from "./StatusBadge";
 
+function getPipelineStages(kind: "ingestion" | "silver" | "gold", dataset: string): [string, string][] {
+  const modality = dataset === "nih_cxr14" ? "image" : ["circor", "icbhi"].includes(dataset) ? "audio" : "ppg";
+  const key = `${modality}_${dataset}`;
+  if (kind === "ingestion") return [
+    [`select_${key}`, "Select dataset"], [`validate_${key}`, "Validate source"],
+    [`prepare_source_${key}`, "Prepare metadata"], [`ingest_${key}`, "Download & catalog"],
+    [`reconcile_bronze_${key}`, "Reconcile Bronze"],
+  ];
+  if (kind === "silver") return [
+    [`select_${key}`, "Select dataset"], [`discover_bronze_${key}`, "Discover Bronze"],
+    [`transform_quality_gate_and_promote_${modality === "ppg" ? "signal" : modality}_${key}`, "Quality gate & normalize"],
+    [`reconcile_silver_${key}`, "Reconcile Silver"],
+  ];
+  const goldTask = modality === "ppg"
+    ? "build_signal_features_labels_and_splits"
+    : modality === "audio"
+      ? "build_audio_features_labels_and_splits"
+      : "build_image_model_input_labels_and_splits";
+  return [
+    [`select_${key}`, "Select dataset"], [`discover_silver_${key}`, "Discover Silver"],
+    [`${goldTask}_${key}`, "Build ML features"],
+    [`register_gold_${key}`, "Verify & register Gold"], [`reconcile_gold_${key}`, "Reconcile Gold"],
+  ];
+}
+
+function PipelineProgress({ data, pipelineDagId, pipelineRunId, pipelineRunDataset, pipelineRunKind, pipelineTasks, pipelineTaskError, onTaskRefresh }: {
+  data: Overview; pipelineDagId: string; pipelineRunId: string; pipelineRunDataset: string;
+  pipelineRunKind: "ingestion" | "silver" | "gold"; pipelineTasks: AirflowTask[];
+  pipelineTaskError: string; onTaskRefresh: () => void;
+}) {
+  const stages = pipelineRunDataset === "all" && pipelineTasks.length
+    ? pipelineTasks.map((task) => [task.task_id, task.task_id.replaceAll("_", " ")] as [string, string])
+    : getPipelineStages(pipelineRunKind, pipelineRunDataset);
+  const airflowBase = data.config.airflow_api_url.replace(/\/api\/v\d+\/?$/, "");
+  return <section className="rounded-lg border border-border bg-card p-5">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><h3 className="text-sm font-semibold text-foreground">Pipeline graph · <span className="font-mono text-primary">{pipelineDagId}</span></h3><p className="font-mono text-xs text-muted-foreground">{pipelineRunId}</p></div>
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={onTaskRefresh} className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-muted"><RefreshCw className="size-3.5" />Refresh tasks</button>
+        <a href={`${airflowBase}/dags/${pipelineDagId}/grid?dag_run_id=${encodeURIComponent(pipelineRunId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-muted"><ExternalLink className="size-3.5" />Airflow UI</a>
+      </div>
+    </div>
+    {pipelineTaskError && <div role="alert" className="mt-4 rounded-md border border-status-failed/25 bg-status-failed/10 px-3 py-2 text-xs text-status-failed">{pipelineTaskError}</div>}
+    {!pipelineTasks.length && !pipelineTaskError && <p className="mt-4 text-xs text-muted-foreground">Loading task states from Airflow…</p>}
+    <div className="mt-5 flex flex-wrap items-center gap-2">{stages.map(([taskId, label], idx) => {
+      const task = pipelineTasks.find((item) => item.task_id === taskId);
+      return <Fragment key={taskId}><div className="min-w-[140px] flex-1 rounded-md border border-border bg-background p-3"><StateBadge state={task?.state ?? "queued"} /><div className="mt-2 text-xs font-semibold text-foreground">{label}</div><div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{taskId}</div></div>{idx < stages.length - 1 && <ArrowRight className="hidden size-4 shrink-0 text-muted-foreground sm:block" />}</Fragment>;
+    })}</div>
+  </section>;
+}
+
 const ACTIVE_STATES = ["queued", "running", "restarting", "deferred", "up_for_retry"];
 
 export function PipelinesView({
@@ -31,6 +82,7 @@ export function PipelinesView({
   pipelineRunKind,
   pipelineTasks,
   pipelineTaskError,
+  onSelectRun,
   onTrigger,
   onTaskRefresh,
 }: {
@@ -51,6 +103,7 @@ export function PipelinesView({
   pipelineRunKind: "ingestion" | "silver" | "gold";
   pipelineTasks: AirflowTask[];
   pipelineTaskError: string;
+  onSelectRun: (run: AirflowRun) => void;
   onTrigger: (
     dataset: string,
     pipeline: "ingestion" | "silver" | "gold",
@@ -82,7 +135,7 @@ export function PipelinesView({
     : data.datasets;
 
   if (page === "Running pipelines") {
-    return (
+    return (<div className="space-y-5">
       <section className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
@@ -112,7 +165,7 @@ export function PipelinesView({
             </thead>
             <tbody className="divide-y divide-border">
               {activeRuns.map((r) => (
-                <tr key={r.dag_run_id} className="hover:bg-muted/30">
+                <tr key={r.dag_run_id} className="cursor-pointer hover:bg-muted/30" onClick={() => onSelectRun(r)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelectRun(r); } }} tabIndex={0} aria-label={`Open ${r.dag_id} run ${r.dag_run_id}`}>
                   <td className="px-4 py-3 font-medium capitalize">{r.dag_id.replace("thesis_", "")}</td>
                   <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{r.dag_run_id}</td>
                   <td className="px-4 py-3"><StateBadge state={r.state} /></td>
@@ -131,8 +184,9 @@ export function PipelinesView({
             </div>
           )}
         </div>
+        {pipelineRunId && <PipelineProgress data={data} pipelineDagId={pipelineDagId} pipelineRunId={pipelineRunId} pipelineRunDataset={pipelineRunDataset} pipelineRunKind={pipelineRunKind} pipelineTasks={pipelineTasks} pipelineTaskError={pipelineTaskError} onTaskRefresh={onTaskRefresh} />}
       </section>
-    );
+    </div>);
   }
 
   if (page === "Trigger ingestion") {
@@ -146,36 +200,7 @@ export function PipelinesView({
           pipelineKind === "ingestion")
       );
 
-    const modality = pipelineRunDataset === "nih_cxr14"
-      ? "image"
-      : ["circor", "icbhi"].includes(pipelineRunDataset)
-        ? "audio"
-        : "ppg";
-    const taskKey = `${modality}_${pipelineRunDataset}`;
-    const stageList =
-      pipelineRunKind === "ingestion"
-        ? [
-            [`select_${taskKey}`, "Select dataset"],
-            [`validate_${taskKey}`, "Validate source"],
-            [`prepare_source_${taskKey}`, "Prepare metadata"],
-            [`ingest_${taskKey}`, "Download & catalog"],
-            [`reconcile_bronze_${taskKey}`, "Reconcile Bronze"],
-          ]
-        : pipelineRunKind === "silver"
-          ? [
-              [`select_${taskKey}`, "Select dataset"],
-              [`discover_bronze_${taskKey}`, "Discover Bronze"],
-              [`${({ ppg: "transform_quality_gate_and_promote_signal", audio: "transform_quality_gate_and_promote_audio", image: "transform_quality_gate_and_promote_image" } as const)[modality]}_${taskKey}`, "Quality gate & normalize"],
-              [`reconcile_silver_${taskKey}`, "Reconcile Silver"],
-            ]
-          : [
-              [`select_${taskKey}`, "Select dataset"],
-              [`discover_silver_${taskKey}`, "Discover Silver"],
-              [`${({ ppg: "build_signal_features_labels_and_splits", audio: "build_audio_features_labels_and_splits", image: "build_image_model_input_labels_and_splits" } as const)[modality]}_${taskKey}`, "Build ML features"],
-              [`register_gold_${taskKey}`, "Verify & register Gold"],
-              [`reconcile_gold_${taskKey}`, "Reconcile Gold"],
-            ];
-
+    const stageList = getPipelineStages(pipelineRunKind, pipelineRunDataset);
     const airflowBase = data.config.airflow_api_url.replace(/\/api\/v\d+\/?$/, "");
 
     return (
@@ -288,64 +313,7 @@ export function PipelinesView({
           )}
         </section>
 
-        {pipelineRunId && (
-          <section className="rounded-lg border border-border bg-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">
-                  Live DAG progress · <span className="font-mono text-primary">{pipelineDagId}</span>
-                </h3>
-                <p className="font-mono text-xs text-muted-foreground">{pipelineRunId}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onTaskRefresh}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
-                >
-                  <RefreshCw className="size-3.5" />
-                  Refresh tasks
-                </button>
-                <a
-                  href={`${airflowBase}/dags/${pipelineDagId}/grid?dag_run_id=${encodeURIComponent(pipelineRunId)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
-                >
-                  <ExternalLink className="size-3.5" />
-                  Airflow UI
-                </a>
-              </div>
-            </div>
-
-            {pipelineTaskError && (
-              <div role="alert" className="mt-4 rounded-md border border-status-failed/25 bg-status-failed/10 px-3 py-2 text-xs text-status-failed">
-                {pipelineTaskError}
-              </div>
-            )}
-
-            <div className="mt-5 flex flex-wrap items-center gap-2">
-              {stageList.map(([taskId, label], idx) => {
-                const task = pipelineTasks.find((t) => t.task_id === taskId);
-                const state = task?.state ?? "queued";
-                return (
-                  <Fragment key={taskId}>
-                    <div className="min-w-[140px] flex-1 rounded-md border border-border bg-background p-3">
-                      <StateBadge state={state} />
-                      <div className="mt-2 text-xs font-semibold text-foreground">{label}</div>
-                      <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                        {taskId}
-                      </div>
-                    </div>
-                    {idx < stageList.length - 1 && (
-                      <ArrowRight className="hidden size-4 shrink-0 text-muted-foreground sm:block" />
-                    )}
-                  </Fragment>
-                );
-              })}
-            </div>
-          </section>
-        )}
+        {pipelineRunId && <PipelineProgress data={data} pipelineDagId={pipelineDagId} pipelineRunId={pipelineRunId} pipelineRunDataset={pipelineRunDataset} pipelineRunKind={pipelineRunKind} pipelineTasks={pipelineTasks} pipelineTaskError={pipelineTaskError} onTaskRefresh={onTaskRefresh} />}
       </div>
     );
   }

@@ -36,8 +36,15 @@ _airflow_token_expiry = 0.0
 
 
 def airflow_api_root() -> str:
+    """Return the Airflow host root, accepting either host or API-v2 URL."""
     configured = get_settings().airflow_api_url.rstrip("/")
     return configured.removesuffix("/api/v2")
+
+
+def airflow_api_v2_url() -> str:
+    """Normalize configuration to the Airflow 3 stable REST API base."""
+    root = airflow_api_root()
+    return f"{root}/api/v2"
 
 
 def airflow_bearer_token() -> str:
@@ -246,8 +253,7 @@ def airflow_trigger(
         spark_master = validate_spark_master(spark_master)
         if spark_master.startswith("spark://"):
             spark_driver_host = validate_spark_driver_host(spark_driver_host)
-    settings = get_settings()
-    base = settings.airflow_api_url.rstrip("/")
+    base = airflow_api_v2_url()
     # Airflow 3's v2 schema requires logical_date to be present; null means
     # this manually triggered run has no scheduled logical timestamp.
     conf = {"dataset": dataset, "pipeline": pipeline, "executor": executor}
@@ -259,7 +265,7 @@ def airflow_trigger(
 
 
 def airflow_runs() -> dict[str, Any]:
-    base = get_settings().airflow_api_url.rstrip("/")
+    base = airflow_api_v2_url()
     runs = []
     for dag_id in PIPELINE_DAGS.values():
         result = _airflow_json_request(f"{base}/dags/{dag_id}/dagRuns?limit=100")
@@ -274,7 +280,7 @@ def airflow_task_instances(run_id: str, dag_id: str = "thesis_ingestion") -> dic
         raise ValueError("Unknown pipeline DAG")
     encoded_run_id = quote(run_id, safe="")
     url = (
-        f"{get_settings().airflow_api_url.rstrip('/')}/dags/{dag_id}/"
+        f"{airflow_api_v2_url()}/dags/{dag_id}/"
         f"dagRuns/{encoded_run_id}/taskInstances?limit=100"
     )
     return _airflow_json_request(url)
@@ -1080,8 +1086,13 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("spark_master", "")),
                 str(body.get("spark_driver_host", "")),
             ))
-        except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        except json.JSONDecodeError as exc:
+            self._send(400, {"error": f"Invalid JSON request body: {exc}"})
+        except ValueError as exc:
             self._send(400, {"error": str(exc)})
+        except (RuntimeError, OSError) as exc:
+            logger.warning("Airflow rejected or could not receive a dashboard trigger: %s", exc)
+            self._send(502, {"error": str(exc)})
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)

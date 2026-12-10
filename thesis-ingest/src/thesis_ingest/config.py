@@ -1,14 +1,18 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_ENV_FILE = PROJECT_ROOT / ".env"
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env",
+        # Compose injects .env values into the container environment. Avoid
+        # reopening the host-mounted secrets file as the unprivileged Airflow user.
+        env_file=_ENV_FILE if os.access(_ENV_FILE, os.R_OK) else None,
         case_sensitive=False,
         extra="ignore",
     )
