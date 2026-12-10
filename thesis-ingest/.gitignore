@@ -5,6 +5,7 @@ bronze/
 ca.pem
 __pycache__/
 .openclaw/
+.runtime/
 *.py[cod]
 graphify-out/
 frontend/node_modules/

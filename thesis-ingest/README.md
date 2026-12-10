@@ -1,27 +1,31 @@
 # Multimodal Biomedical Pipeline
 
-Local-first ingestion and Bronze, Silver, and Gold processing for open multimodal biomedical datasets, with a SQLite metadata catalog.
+Local-first ingestion and Bronze, Silver, and Gold processing for open multimodal biomedical datasets, with a local PostgreSQL metadata catalog.
 
-## Run the dashboard locally
+## Run the full local stack
 
-The dashboard uses React, TypeScript and Vite for the frontend, with a small Python JSON API for the local SQLite catalog and Airflow. Run Airflow in Docker if you want to trigger workflows; run the dashboard itself locally in two terminals:
+After creating `.env` from `.env.example`, start the local PostgreSQL catalog, Airflow, OHIF, API, and web dashboard together:
 
 ```bash
-# Terminal 1: Python API
-uv sync
-uv run multimodal-pipeline-api
-
-# Terminal 2: frontend
-cd frontend
-npm install
-npm run dev
+bash scripts/start_all.sh
 ```
 
-Open <http://localhost:5173>. The API listens on <http://localhost:8000>; Vite proxies its `/api` requests. Set `CATALOG_DSN` in `.env`; to trigger Airflow, also set `AIRFLOW_PASSWORD` there. Changes to TSX and CSS hot-reload in the browser without rebuilding Docker images.
+The launcher builds/starts Docker services, starts the API and Vite dashboard in the background, and waits for each service to respond. Open <http://localhost:5173> for the dashboard, <http://localhost:8080> for Airflow, and <http://localhost:3000> for OHIF. The local API health endpoint is <http://localhost:8000/api/health>. Logs and PID files are stored in the ignored `.runtime/` directory.
+
+Use the same script to check or stop the stack:
+
+```bash
+bash scripts/start_all.sh status
+bash scripts/start_all.sh stop
+```
+
+The script requires Docker Compose, `uv`, `curl`, a populated `.env` with `CATALOG_DB_PASSWORD`, and installed frontend dependencies (`cd frontend && npm install` once). For separate frontend development terminals, run the API with `uv run multimodal-pipeline-api` and Vite with `cd frontend && npm run dev`.
+
+The dashboard uses React, TypeScript and Vite for the frontend, with a small Python JSON API for the local PostgreSQL catalog and Airflow. Changes to TSX and CSS hot-reload in the browser without rebuilding Docker images. Set `CATALOG_DSN` and `AIRFLOW_PASSWORD` in `.env` as needed.
 
 To open the dashboard from a phone or another computer on the same Wi-Fi, restart Vite and browse to `http://<computer-LAN-IP>:5173` (find the address with `hostname -I`). Vite listens on the computer's network interfaces and proxies API and OHIF DICOM requests to the loopback-only API. If Ubuntu's firewall is enabled, allow the frontend port with `sudo ufw allow 5173/tcp`; do not expose port 8000 for this setup.
 
-For image records in the dataset browser, start the local OHIF viewer in another terminal:
+For image records in the dataset browser, the launcher starts OHIF. To start it separately:
 
 ```bash
 docker compose -f docker-compose.ohif.yml up -d
