@@ -104,6 +104,13 @@ export type AirflowTask = {
   try_number: number | null;
 };
 
+export type AirflowDag = {
+  dag_id: string;
+  description?: string | null;
+  is_paused?: boolean;
+  tags?: string[];
+};
+
 export type DatasetRecord = {
   id: string;
   subject: string | null;
@@ -150,6 +157,7 @@ export type LayerRecord = {
 
 export type PageId =
   | "Overview"
+  | "Workbook"
   | "Running pipelines"
   | "Trigger ingestion"
   | "Airflow runs"

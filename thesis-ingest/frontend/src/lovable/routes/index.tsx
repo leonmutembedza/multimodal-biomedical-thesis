@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   FileWarning,
+  FileCode2,
   Gauge,
   Layers3,
   LayoutDashboard,
@@ -27,6 +28,7 @@ import {
 import {
   apiUrl,
   type AirflowRun,
+  type AirflowDag,
   type AirflowTask,
   type Overview,
   type PageId,
@@ -37,6 +39,7 @@ import { PipelinesView } from "@/components/pipeline/PipelinesView";
 import { BronzeCatalogView } from "@/components/pipeline/BronzeCatalogView";
 import { MedallionLayerView } from "@/components/pipeline/MedallionLayerView";
 import { CommandPalette, type QuickAction } from "@/components/pipeline/CommandPalette";
+import { WorkbookView } from "@/components/pipeline/WorkbookView";
 
 const NAV_GROUPS: {
   title: string;
@@ -88,6 +91,7 @@ const NAV_GROUPS: {
 export default function LovableDashboard() {
   const [data, setData] = useState<Overview | null>(null);
   const [airflowRuns, setAirflowRuns] = useState<AirflowRun[]>([]);
+  const [ingestionDags, setIngestionDags] = useState<AirflowDag[]>([]);
   const [silverRegistry, setSilverRegistry] = useState<SilverDataset[]>([]);
   const [silverError, setSilverError] = useState("");
   const [apiConnected, setApiConnected] = useState<boolean | null>(null);
@@ -187,6 +191,14 @@ export default function LovableDashboard() {
       setAirflowError(error instanceof Error ? error.message : "Airflow API unavailable");
     }
     try {
+      const r = await fetch(apiUrl("/api/airflow/dags?pipeline=ingestion"));
+      if (!r.ok) throw new Error("Ingestion DAG discovery is unavailable.");
+      const j = await r.json();
+      setIngestionDags(j.dags || []);
+    } catch {
+      setIngestionDags([{ dag_id: "thesis_ingestion", description: "Built-in ingestion DAG" }]);
+    }
+    try {
       const r = await fetch(apiUrl("/api/silver/datasets"));
       const contentType = r.headers.get("content-type") || "";
       if (!r.ok || !contentType.includes("application/json")) throw new Error("Silver dataset registry is unavailable.");
@@ -261,12 +273,13 @@ export default function LovableDashboard() {
     executor: "local" | "spark",
     sparkMaster: string,
     sparkDriverHost: string,
+    ingestionDagId?: string,
   ) => {
     if (!dataset) return;
     setSelected(dataset);
     setBusy(true);
     setNotice("");
-    const dagId = { ingestion: "thesis_ingestion", silver: "thesis_silver", gold: "thesis_gold" }[pipeline];
+    const dagId = pipeline === "ingestion" ? ingestionDagId || "thesis_ingestion" : { silver: "thesis_silver", gold: "thesis_gold" }[pipeline];
     if (!apiConnected) {
       setNotice("API not connected. Start the local API and refresh before running a pipeline.");
       setBusy(false);
@@ -277,7 +290,7 @@ export default function LovableDashboard() {
       const body =
         pipeline === "silver"
           ? { dataset_id: dataset, execution_mode: executor, spark_master: sparkMaster, spark_driver_host: sparkDriverHost }
-          : { dataset, pipeline, executor, spark_master: sparkMaster, spark_driver_host: sparkDriverHost };
+          : { dataset, pipeline, dag_id: dagId, executor, spark_master: sparkMaster, spark_driver_host: sparkDriverHost };
       const r = await fetch(apiUrl(endpoint), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -334,6 +347,7 @@ export default function LovableDashboard() {
 
   const quickActions: QuickAction[] = [
     { group: "Navigate", label: "Overview", hint: "Ingestion totals and layer coverage", Icon: LayoutDashboard, run: () => setPage("Overview") },
+    { group: "Navigate", label: "Workbook", hint: "Edit and publish Airflow DAGs", Icon: FileCode2, run: () => setPage("Workbook") },
     { group: "Navigate", label: "Running pipelines", hint: "Monitor active Airflow DAG runs", Icon: Activity, run: () => setPage("Running pipelines") },
     { group: "Navigate", label: "Trigger ingestion", hint: "Launch Bronze, Silver, or Gold DAG", Icon: Play, run: () => setPage("Trigger ingestion") },
     { group: "Navigate", label: "Bronze Layer", hint: "Browse raw records and previews", Icon: Database, run: () => setPage("Bronze Layer") },
@@ -393,6 +407,9 @@ export default function LovableDashboard() {
           >
             <LayoutDashboard className="size-4" />
             <span>Overview</span>
+          </button>
+          <button type="button" onClick={() => navigate("Workbook")} className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors ${page === "Workbook" ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground hover:bg-sidebar-accent/60"}`}>
+            <FileCode2 className="size-4"/><span>Workbook</span>
           </button>
 
           {NAV_GROUPS.map(({ title, Icon, defaultPage, items }) => {
@@ -555,7 +572,7 @@ export default function LovableDashboard() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
-          {!data ? (
+          {page === "Workbook" ? <WorkbookView /> : !data ? (
             <section className="mx-auto mt-10 max-w-xl rounded-lg border border-border bg-card p-8 text-center shadow-sm" role="status">
               <div className={`mx-auto flex size-11 items-center justify-center rounded-full ${apiConnected ? "bg-status-queued/10 text-status-queued" : "bg-status-failed/10 text-status-failed"}`}>
                 <FileWarning className="size-5" />
@@ -597,6 +614,7 @@ export default function LovableDashboard() {
               selected={selected}
               setSelected={setSelected}
               airflowRuns={airflowRuns}
+              ingestionDags={ingestionDags}
               airflowError={airflowError}
               silverRegistry={silverRegistry}
               silverError={silverError}
@@ -619,7 +637,7 @@ export default function LovableDashboard() {
                 setPipelineTaskError("");
                 setTaskRefresh((value) => value + 1);
               }}
-              onTrigger={(d, p, ex, sm, sdh) => void trigger(d, p, ex, sm, sdh)}
+              onTrigger={(d, p, ex, sm, sdh, dag) => void trigger(d, p, ex, sm, sdh, dag)}
               onTaskRefresh={() => setTaskRefresh((value) => value + 1)}
             />
           )}

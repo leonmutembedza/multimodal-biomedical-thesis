@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ArrowRight, ExternalLink, Loader2, Play, RefreshCw } from "lucide-react";
 import {
   fmt,
@@ -41,7 +41,8 @@ function PipelineProgress({ data, pipelineDagId, pipelineRunId, pipelineRunDatas
   pipelineRunKind: "ingestion" | "silver" | "gold"; pipelineTasks: AirflowTask[];
   pipelineTaskError: string; onTaskRefresh: () => void;
 }) {
-  const stages = pipelineRunDataset === "all" && pipelineTasks.length
+  const isCustomDag = pipelineDagId !== `thesis_${pipelineRunKind}`;
+  const stages = (pipelineRunDataset === "all" || isCustomDag) && pipelineTasks.length
     ? pipelineTasks.map((task) => [task.task_id, task.task_id.replaceAll("_", " ")] as [string, string])
     : getPipelineStages(pipelineRunKind, pipelineRunDataset);
   const airflowBase = data.config.airflow_api_url.replace(/\/api\/v\d+\/?$/, "");
@@ -73,6 +74,7 @@ export function PipelinesView({
   airflowRuns,
   airflowError,
   silverRegistry,
+  ingestionDags,
   silverError,
   busy,
   notice,
@@ -94,6 +96,7 @@ export function PipelinesView({
   airflowRuns: AirflowRun[];
   airflowError: string;
   silverRegistry: SilverDataset[];
+  ingestionDags: { dag_id: string; description?: string | null }[];
   silverError: string;
   busy: boolean;
   notice: string;
@@ -110,6 +113,7 @@ export function PipelinesView({
     executor: "local" | "spark",
     sparkMaster: string,
     sparkDriverHost: string,
+    ingestionDagId?: string,
   ) => void;
   onTaskRefresh: () => void;
 }) {
@@ -117,6 +121,11 @@ export function PipelinesView({
   const [executor, setExecutor] = useState<"local" | "spark">("local");
   const [sparkMaster, setSparkMaster] = useState("spark://spark-master:7077");
   const [sparkDriverHost, setSparkDriverHost] = useState("");
+  const [ingestionDagId, setIngestionDagId] = useState("thesis_ingestion");
+  useEffect(() => {
+    if (pipelineKind !== "ingestion" || !ingestionDags.length) return;
+    setIngestionDagId((current) => ingestionDags.some((dag) => dag.dag_id === current) ? current : ingestionDags[0].dag_id);
+  }, [ingestionDags, pipelineKind]);
 
   const q = query.toLowerCase();
   const activeRuns = airflowRuns.filter((r) => ACTIVE_STATES.includes(r.state.toLowerCase()));
@@ -230,6 +239,13 @@ export function PipelinesView({
               </select>
             </label>
 
+            {pipelineKind === "ingestion" && <label className="space-y-1.5 text-xs font-medium text-muted-foreground">
+                <span>Ingestion DAG</span>
+                <select value={ingestionDagId} onChange={(e) => setIngestionDagId(e.target.value)} className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring">
+                  {(ingestionDags.length ? ingestionDags : [{ dag_id: "thesis_ingestion", description: "Built-in ingestion DAG" }]).map((dag) => <option key={dag.dag_id} value={dag.dag_id}>{dag.dag_id}</option>)}
+                </select>
+            </label>}
+
             <label className="space-y-1.5 text-xs font-medium text-muted-foreground">
               <span>Dataset</span>
               <select
@@ -265,7 +281,7 @@ export function PipelinesView({
                 type="button"
                 disabled={!canRun}
                 onClick={() =>
-                  onTrigger(selected, pipelineKind, executor, sparkMaster.trim(), sparkDriverHost.trim())
+                  onTrigger(selected, pipelineKind, executor, sparkMaster.trim(), sparkDriverHost.trim(), ingestionDagId)
                 }
                 className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
               >
@@ -407,7 +423,7 @@ export function PipelinesView({
                   <td className="px-4 py-3 text-right">
                     <button
                       type="button"
-                      onClick={() => onTrigger(f.dataset, "ingestion", "local", "", "")}
+                      onClick={() => onTrigger(f.dataset, "ingestion", "local", "", "", ingestionDagId)}
                       className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-muted"
                     >
                       <RefreshCw className="size-3" />

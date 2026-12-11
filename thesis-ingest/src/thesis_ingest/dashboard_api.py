@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID
 
+from thesis_ingest import workbook
 from thesis_ingest.catalog.db import CATALOG_ERRORS, connect
 from thesis_ingest.config import get_settings
 from thesis_ingest.storage import make_layer_storage, make_storage
@@ -232,15 +233,22 @@ def overview() -> dict[str, Any]:
 
 def airflow_trigger(
     dataset: str, pipeline: str = "ingestion", executor: str = "local", spark_master: str = "",
-    spark_driver_host: str = "", execution_mode: str | None = None,
+    spark_driver_host: str = "", execution_mode: str | None = None, dag_id: str | None = None,
 ) -> dict[str, Any]:
     if execution_mode is not None:
         executor = execution_mode
     if dataset not in SOURCES:
         raise ValueError("Unknown dataset")
-    dag_id = PIPELINE_DAGS.get(pipeline)
-    if dag_id is None:
+    selected_dag = PIPELINE_DAGS.get(pipeline)
+    if selected_dag is None:
         raise ValueError("pipeline must be ingestion, silver, or gold")
+    if dag_id is not None:
+        if pipeline != "ingestion":
+            raise ValueError("Custom DAG selection is supported for ingestion only")
+        eligible = {item["dag_id"] for item in airflow_dags()["dags"]}
+        if dag_id not in eligible:
+            raise ValueError("DAG is not an eligible ingestion pipeline")
+        selected_dag = dag_id
     if executor not in {"local", "spark"}:
         raise ValueError("executor must be local or spark")
     if pipeline == "ingestion" and executor != "local":
@@ -261,13 +269,37 @@ def airflow_trigger(
         conf["spark_master"] = spark_master
         conf["spark_driver_host"] = spark_driver_host
     payload = json.dumps({"logical_date": None, "conf": conf}).encode()
-    return _airflow_json_request(f"{base}/dags/{dag_id}/dagRuns", payload, "POST")
+    return _airflow_json_request(f"{base}/dags/{quote(selected_dag, safe='')}/dagRuns", payload, "POST")
+
+
+def airflow_dags() -> dict[str, Any]:
+    """List built-in and explicitly tagged custom ingestion DAGs."""
+    result = _airflow_json_request(f"{airflow_api_v2_url()}/dags?limit=1000")
+    dags = []
+    for item in result.get("dags", []):
+        dag_id = item.get("dag_id")
+        raw_tags = item.get("tags", [])
+        tags = [tag.get("name", "") if isinstance(tag, dict) else str(tag) for tag in raw_tags]
+        eligible = dag_id == PIPELINE_DAGS["ingestion"] or workbook.INGESTION_TAG in tags
+        if eligible and isinstance(dag_id, str):
+            dags.append({
+                "dag_id": dag_id,
+                "description": item.get("description") or "",
+                "eligible": True,
+                "tags": tags,
+                "is_paused": bool(item.get("is_paused", False)),
+            })
+    return {"dags": dags}
 
 
 def airflow_runs() -> dict[str, Any]:
     base = airflow_api_v2_url()
     runs = []
-    for dag_id in PIPELINE_DAGS.values():
+    dag_ids = list(PIPELINE_DAGS.values())
+    for item in airflow_dags()["dags"]:
+        if item["dag_id"] not in dag_ids:
+            dag_ids.append(item["dag_id"])
+    for dag_id in dag_ids:
         result = _airflow_json_request(f"{base}/dags/{dag_id}/dagRuns?limit=100")
         runs.extend({**run, "dag_id": dag_id} for run in result.get("dag_runs", []))
     runs.sort(key=lambda run: run.get("start_date") or run.get("logical_date") or "", reverse=True)
@@ -276,7 +308,7 @@ def airflow_runs() -> dict[str, Any]:
 
 def airflow_task_instances(run_id: str, dag_id: str = "thesis_ingestion") -> dict[str, Any]:
     """Return Airflow task states for one run so the dashboard can show DAG progress."""
-    if dag_id not in PIPELINE_DAGS.values():
+    if dag_id not in PIPELINE_DAGS.values() and dag_id not in {item["dag_id"] for item in airflow_dags()["dags"]}:
         raise ValueError("Unknown pipeline DAG")
     encoded_run_id = quote(run_id, safe="")
     url = (
@@ -964,6 +996,38 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_dicomweb(500, {"error": str(exc)})
         elif parsed.path == "/api/health":
             self._send(200, {"ok": True})
+        elif parsed.path == "/api/airflow/dags":
+            try:
+                self._send(200, airflow_dags())
+            except (RuntimeError, OSError, json.JSONDecodeError) as exc:
+                self._send(503, {"error": str(exc)})
+        elif parsed.path == "/api/workbook/dags":
+            if not workbook.api_is_loopback():
+                self._send(403, {"error": "Workbook is available only when the dashboard API binds to loopback."})
+            else:
+                self._send(200, {"dags": workbook.files()})
+        elif parsed.path.startswith("/api/workbook/dags/"):
+            if not workbook.api_is_loopback():
+                self._send(403, {"error": "Workbook is available only when the dashboard API binds to loopback."})
+            else:
+                try:
+                    dag_id = unquote(parsed.path.removeprefix("/api/workbook/dags/").strip("/"))
+                    self._send(200, workbook.read_dag(dag_id))
+                except FileNotFoundError as exc:
+                    self._send(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send(400, {"error": str(exc)})
+        elif parsed.path == "/api/workbook/files":
+            if not workbook.api_is_loopback():
+                self._send(403, {"error": "Workbook is available only when the dashboard API binds to loopback."})
+            else:
+                try:
+                    name = query.get("path", [None])[0]
+                    self._send(200, workbook.read_file(name) if name else {"files": workbook.files()})
+                except FileNotFoundError as exc:
+                    self._send(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send(400, {"error": str(exc)})
         elif parsed.path.startswith("/api/airflow/runs/") and parsed.path.endswith("/tasks"):
             try:
                 run_id = unquote(parsed.path.removeprefix("/api/airflow/runs/").removesuffix("/tasks").strip("/"))
@@ -1061,13 +1125,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "Not found"})
 
     def do_POST(self) -> None:
-        if self.path not in {"/api/airflow/runs", "/api/silver/runs"}:
+        path = urlsplit(self.path).path
+        workbook_create = path == "/api/workbook/dags"
+        workbook_action = re.fullmatch(r"/api/workbook/dags/([^/]+)/(validate|publish)", path)
+        if path not in {"/api/airflow/runs", "/api/silver/runs", "/api/workbook/files", "/api/workbook/validate", "/api/workbook/publish"} and not workbook_create and not workbook_action:
             self._send(404, {"error": "Not found"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length))
-            if self.path == "/api/silver/runs":
+            raw_body = self.rfile.read(length)
+            body = json.loads(raw_body or b"{}")
+            if path.startswith("/api/workbook/"):
+                if not workbook.api_is_loopback():
+                    self._send(403, {"error": "Workbook is available only when the dashboard API binds to loopback."})
+                    return
+                if workbook_create:
+                    self._send(201, workbook.create_dag(body.get("dag_id"), body.get("source")))
+                elif workbook_action:
+                    dag_id = unquote(workbook_action.group(1))
+                    if workbook_action.group(2) == "validate":
+                        self._send(200, workbook.validate_file(f"{dag_id}.py", body.get("source")))
+                    else:
+                        self._send(200, workbook.publish_file(f"{dag_id}.py", body.get("source")))
+                elif path == "/api/workbook/files":
+                    name = body.get("path")
+                    self._send(201, workbook.save_file(name, body.get("content")))
+                elif path == "/api/workbook/validate":
+                    name = body.get("path")
+                    self._send(200, workbook.validate_file(name, body.get("content")))
+                else:
+                    name = body.get("path")
+                    self._send(200, workbook.publish_file(name))
+                return
+            if path == "/api/silver/runs":
                 dataset = str(body.get("dataset_id", ""))
                 mode = str(body.get("execution_mode", "local"))
                 from thesis_ingest.silver.service import dataset_registry
@@ -1085,6 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("executor", "local")),
                 str(body.get("spark_master", "")),
                 str(body.get("spark_driver_host", "")),
+                dag_id=str(body["dag_id"]) if body.get("dag_id") is not None else None,
             ))
         except json.JSONDecodeError as exc:
             self._send(400, {"error": f"Invalid JSON request body: {exc}"})
@@ -1094,10 +1185,31 @@ class Handler(BaseHTTPRequestHandler):
             logger.warning("Airflow rejected or could not receive a dashboard trigger: %s", exc)
             self._send(502, {"error": str(exc)})
 
+    def do_PUT(self) -> None:
+        path = urlsplit(self.path).path
+        match = re.fullmatch(r"/api/workbook/dags/([^/]+)", path)
+        if not match:
+            self._send(404, {"error": "Not found"})
+            return
+        if not workbook.api_is_loopback():
+            self._send(403, {"error": "Workbook is available only when the dashboard API binds to loopback."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            dag_id = unquote(match.group(1))
+            self._send(200, workbook.update_dag(dag_id, body.get("source")))
+        except json.JSONDecodeError as exc:
+            self._send(400, {"error": f"Invalid JSON request body: {exc}"})
+        except FileNotFoundError as exc:
+            self._send(404, {"error": str(exc)})
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)})
+
     def do_OPTIONS(self) -> None:
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", self._cors_origin())
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type, Range")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()

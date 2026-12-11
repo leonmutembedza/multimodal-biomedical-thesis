@@ -53,6 +53,34 @@ def test_trigger_posts_to_normalized_v2_endpoint(monkeypatch):
     }
 
 
+def test_custom_ingestion_dag_must_be_discovered_eligible(monkeypatch):
+    monkeypatch.setattr(
+        dashboard_api,
+        "airflow_dags",
+        lambda: {"dags": [{"dag_id": "custom_ingest", "eligible": True}]},
+    )
+    monkeypatch.setattr(dashboard_api, "_airflow_json_request", lambda *args: {"ok": True})
+    monkeypatch.setattr(dashboard_api, "get_settings", lambda: SimpleNamespace(airflow_api_url="http://airflow:8080"))
+
+    assert dashboard_api.airflow_trigger("bidmc", dag_id="custom_ingest") == {"ok": True}
+    with pytest.raises(ValueError, match="not an eligible"):
+        dashboard_api.airflow_trigger("bidmc", dag_id="unknown")
+
+
+def test_airflow_dags_filters_by_ingestion_tag(monkeypatch):
+    monkeypatch.setattr(dashboard_api, "get_settings", lambda: SimpleNamespace(airflow_api_url="http://airflow:8080"))
+    monkeypatch.setattr(dashboard_api, "_airflow_json_request", lambda *_: {"dags": [
+        {"dag_id": "thesis_ingestion", "tags": []},
+        {"dag_id": "custom_ingest", "description": "Custom ingestion", "tags": [{"name": "pipeline_type=ingestion"}]},
+        {"dag_id": "custom_gold", "tags": [{"name": "pipeline_type=gold"}]},
+    ]})
+
+    result = dashboard_api.airflow_dags()
+
+    assert [item["dag_id"] for item in result["dags"]] == ["thesis_ingestion", "custom_ingest"]
+    assert result["dags"][1]["description"] == "Custom ingestion"
+
+
 def _handler(body: bytes, endpoint: str = "/api/airflow/runs"):
     handler = dashboard_api.Handler.__new__(dashboard_api.Handler)
     handler.path = endpoint
@@ -86,3 +114,115 @@ def test_dashboard_keeps_invalid_trigger_input_as_bad_request(monkeypatch):
     handler.do_POST()
 
     assert handler.response == (400, {"error": "Unknown dataset"})
+
+
+def test_workbook_routes_read_save_validate_publish(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / ".drafts")
+    monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", tmp_path)
+    monkeypatch.setattr(dashboard_api.workbook, "api_is_loopback", lambda: True)
+    monkeypatch.setattr(
+        dashboard_api.workbook,
+        "_load_with_airflow",
+        lambda _content: {"dag_ids": ["custom_ingest"], "errors": {}},
+    )
+    source = "from airflow import DAG\ndag = DAG('custom_ingest', tags=['pipeline_type=ingestion'])\n"
+
+    handler = _handler(json.dumps({"path": "custom_ingest.py", "content": source}).encode(), "/api/workbook/files")
+    handler.do_POST()
+    assert handler.response == (201, {"path": "custom_ingest.py", "draft": True, "published": False})
+
+    handler = _handler(b"", "/api/workbook/files?path=custom_ingest.py")
+    handler.path = "/api/workbook/files?path=custom_ingest.py"
+    handler.do_GET()
+    assert handler.response == (200, {"path": "custom_ingest.py", "content": source})
+
+    handler = _handler(b'{"path":"custom_ingest.py"}', "/api/workbook/validate")
+    handler.do_POST()
+    assert handler.response == (200, {
+        "valid": True,
+        "dag_id": "custom_ingest",
+        "tags": ["pipeline_type=ingestion"],
+        "eligible": True,
+        "airflow_loaded": True,
+    })
+
+    handler = _handler(b'{"path":"custom_ingest.py"}', "/api/workbook/publish")
+    handler.do_POST()
+    assert handler.response[0] == 200
+    assert handler.response[1]["published"] is True
+    assert (tmp_path / "custom_ingest.py").read_text() == source
+
+
+def test_frontend_workbook_dag_id_routes(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / ".drafts")
+    monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", tmp_path)
+    monkeypatch.setattr(dashboard_api.workbook, "api_is_loopback", lambda: True)
+    monkeypatch.setattr(
+        dashboard_api.workbook,
+        "_load_with_airflow",
+        lambda _content: {"dag_ids": ["custom_ingest"], "errors": {}},
+    )
+    source = "from airflow import DAG\ndag = DAG('custom_ingest', description='A test DAG', tags=['pipeline_type=ingestion'])\n"
+
+    handler = _handler(json.dumps({"dag_id": "custom_ingest", "source": source}).encode(), "/api/workbook/dags")
+    handler.do_POST()
+    assert handler.response == (201, {
+        "dag_id": "custom_ingest", "path": "custom_ingest.py", "draft": True, "published": False,
+    })
+
+    handler = _handler(b"", "/api/workbook/dags")
+    handler.do_GET()
+    assert handler.response[1]["dags"] == [{
+        "dag_id": "custom_ingest", "path": "custom_ingest.py", "description": "A test DAG",
+        "draft": True, "published": False, "status": "draft", "size_bytes": len(source.encode()),
+    }]
+
+    handler = _handler(b"", "/api/workbook/dags/custom_ingest")
+    handler.do_GET()
+    assert handler.response[1]["dag_id"] == "custom_ingest"
+    assert handler.response[1]["source"] == source
+
+    updated = source.replace("A test DAG", "Updated DAG")
+    handler = _handler(json.dumps({"source": updated}).encode(), "/api/workbook/dags/custom_ingest")
+    handler.do_PUT()
+    assert handler.response[0] == 200
+    assert dashboard_api.workbook.read_dag("custom_ingest")["source"] == updated
+
+    handler = _handler(json.dumps({"source": updated}).encode(), "/api/workbook/dags/custom_ingest/validate")
+    handler.do_POST()
+    assert handler.response[1]["dag_id"] == "custom_ingest"
+    handler = _handler(json.dumps({"source": updated}).encode(), "/api/workbook/dags/custom_ingest/publish")
+    handler.do_POST()
+    assert handler.response[1]["published"] is True
+    assert (tmp_path / "custom_ingest.py").read_text() == updated
+
+
+@pytest.mark.parametrize("name", ["../escape.py", "/tmp/escape.py", "nested/escape.py", "bad name.py", "bad.py.txt"])
+def test_workbook_rejects_non_flat_or_non_python_paths(name):
+    with pytest.raises(ValueError, match="flat Python filename"):
+        dashboard_api.workbook.save_file(name, "x = 1")
+
+
+def test_workbook_validation_requires_syntax_and_eligibility(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / ".drafts")
+    monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", tmp_path)
+    monkeypatch.setattr(dashboard_api.workbook, "_load_with_airflow", lambda _: pytest.fail("must reject before Airflow"))
+
+    with pytest.raises(ValueError, match="syntax error"):
+        dashboard_api.workbook.validate_file("draft.py", "def nope(:\n")
+    with pytest.raises(ValueError, match="eligibility tag"):
+        dashboard_api.workbook.validate_file("draft.py", "from airflow import DAG\ndag = DAG('draft', tags=[])\n")
+
+
+def test_workbook_rejects_remote_bind(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_API_HOST", "0.0.0.0")
+    assert not dashboard_api.workbook.api_is_loopback()
+
+
+def test_workbook_api_rejects_writes_when_non_loopback(monkeypatch):
+    monkeypatch.setattr(dashboard_api.workbook, "api_is_loopback", lambda: False)
+    handler = _handler(b'{"path":"x.py","content":"pass"}', "/api/workbook/files")
+
+    handler.do_POST()
+
+    assert handler.response[0] == 403
