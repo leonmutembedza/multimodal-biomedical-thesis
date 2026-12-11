@@ -15,7 +15,8 @@ from typing import Any
 
 from thesis_ingest.config import PROJECT_ROOT
 
-WORKBOOK_DIR = PROJECT_ROOT / "dags" / "workbook"
+DAGS_DIR = PROJECT_ROOT / "dags"
+WORKBOOK_DIR = DAGS_DIR / "workbook"
 DRAFT_DIR = PROJECT_ROOT / ".runtime" / "workbook-drafts"
 _SAFE_FILE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*\.py$")
 INGESTION_TAG = "pipeline_type=ingestion"
@@ -35,11 +36,23 @@ def api_is_loopback() -> bool:
 def _file_path(name: str, *, draft: bool = True) -> Path:
     if not isinstance(name, str) or not _SAFE_FILE.fullmatch(name):
         raise ValueError("path must be a flat Python filename such as 'custom_ingest.py'")
-    root = DRAFT_DIR if draft else WORKBOOK_DIR
+    root = DRAFT_DIR if draft else _published_path(name).parent
     path = (root / name).resolve()
     if path.parent != root.resolve():
         raise ValueError("Workbook path is outside the permitted directory")
     return path
+
+
+def _published_path(name: str) -> Path:
+    if not isinstance(name, str) or not _SAFE_FILE.fullmatch(name):
+        raise ValueError("path must be a flat Python filename such as 'custom_ingest.py'")
+    root_path = (DAGS_DIR / name).resolve()
+    workbook_path = (WORKBOOK_DIR / name).resolve()
+    if root_path.parent != DAGS_DIR.resolve() or workbook_path.parent != WORKBOOK_DIR.resolve():
+        raise ValueError("Workbook path is outside the permitted directory")
+    if root_path.is_file():
+        return root_path
+    return workbook_path
 
 
 def _write_atomic(path: Path, content: str) -> None:
@@ -57,11 +70,15 @@ def _write_atomic(path: Path, content: str) -> None:
 def files() -> list[dict[str, Any]]:
     DRAFT_DIR.mkdir(parents=True, exist_ok=True)
     WORKBOOK_DIR.mkdir(parents=True, exist_ok=True)
-    names = sorted({path.name for path in DRAFT_DIR.glob("*.py")} | {path.name for path in WORKBOOK_DIR.glob("*.py")})
+    names = sorted(
+        {path.name for path in DRAFT_DIR.glob("*.py")}
+        | {path.name for path in DAGS_DIR.glob("*.py")}
+        | {path.name for path in WORKBOOK_DIR.glob("*.py")}
+    )
     result = []
     for name in names:
         draft = _file_path(name)
-        published = _file_path(name, draft=False)
+        published = _published_path(name)
         primary = draft if draft.is_file() else published
         result.append({
             "dag_id": Path(name).stem,
@@ -90,7 +107,7 @@ def _description_from_file(path: Path) -> str:
 
 def read_file(name: str) -> dict[str, str]:
     draft = _file_path(name)
-    published = _file_path(name, draft=False)
+    published = _published_path(name)
     path = draft if draft.is_file() else published
     if not path.is_file():
         raise FileNotFoundError(f"Workbook file not found: {name}")
@@ -102,19 +119,19 @@ def save_file(name: str, content: str) -> dict[str, Any]:
         raise ValueError("content must be text no larger than 1 MB")
     path = _file_path(name)
     _write_atomic(path, content)
-    return {"path": name, "draft": True, "published": _file_path(name, draft=False).is_file()}
+    return {"path": name, "draft": True, "published": _published_path(name).is_file()}
 
 
 def create_dag(dag_id: str, source: str) -> dict[str, Any]:
     name = _filename(dag_id)
-    if _file_path(name).exists() or _file_path(name, draft=False).exists():
+    if _file_path(name).exists() or _published_path(name).exists():
         raise ValueError(f"DAG already exists: {dag_id}")
     return {"dag_id": dag_id, **save_file(name, source)}
 
 
 def update_dag(dag_id: str, source: str) -> dict[str, Any]:
     name = _filename(dag_id)
-    if not _file_path(name).exists() and not _file_path(name, draft=False).exists():
+    if not _file_path(name).exists() and not _published_path(name).exists():
         raise FileNotFoundError(f"Workbook DAG not found: {dag_id}")
     return {"dag_id": dag_id, **save_file(name, source)}
 
@@ -137,7 +154,7 @@ def read_dag(dag_id: str) -> dict[str, Any]:
     }
 
 
-def _dag_metadata(content: str) -> dict[str, Any]:
+def _dag_metadata(content: str, *, require_ingestion: bool = True) -> dict[str, Any]:
     try:
         tree = ast.parse(content)
     except SyntaxError as exc:
@@ -158,14 +175,19 @@ def _dag_metadata(content: str) -> dict[str, Any]:
             continue
         if isinstance(dag_id, str) and isinstance(tags, (list, tuple)) and all(isinstance(tag, str) for tag in tags):
             declarations.append((dag_id, list(tags)))
-    if len(declarations) != 1:
+    if require_ingestion and len(declarations) != 1:
         raise ValueError("DAG must declare exactly one DAG(...) with a literal dag_id and literal tags list")
+    if not declarations:
+        if require_ingestion:
+            raise ValueError("DAG must declare a literal DAG id")
+        return {"dag_id": "", "dag_ids": [], "tags": [], "eligible": False}
     dag_id, tags = declarations[0]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", dag_id):
         raise ValueError("DAG id contains unsupported characters")
-    if INGESTION_TAG not in tags:
+    eligible = INGESTION_TAG in tags
+    if require_ingestion and not eligible:
         raise ValueError(f"DAG must include the eligibility tag '{INGESTION_TAG}'")
-    return {"dag_id": dag_id, "tags": tags, "eligible": True}
+    return {"dag_id": dag_id, "tags": tags, "eligible": eligible}
 
 
 def _load_with_airflow(content: str) -> dict[str, Any]:
@@ -209,15 +231,22 @@ def validate_file(name: str, content: str | None = None) -> dict[str, Any]:
         if not draft.is_file():
             raise FileNotFoundError(f"Workbook draft not found: {name}")
         content = draft.read_text(encoding="utf-8")
-    metadata = _dag_metadata(content)
-    if metadata["dag_id"] != Path(name).stem:
+    is_workbook_dag = _published_path(name).parent == WORKBOOK_DIR.resolve()
+    metadata = _dag_metadata(content, require_ingestion=is_workbook_dag)
+    if is_workbook_dag and metadata["dag_id"] != Path(name).stem:
         raise ValueError("DAG id in source must match the requested dag_id")
     loaded = _load_with_airflow(content)
     if loaded.get("errors"):
         raise ValueError(f"Airflow import errors: {loaded['errors']}")
-    if metadata["dag_id"] not in loaded.get("dag_ids", []):
+    loaded_ids = loaded.get("dag_ids", [])
+    if not loaded_ids:
+        raise ValueError("Airflow loaded no DAG from this file")
+    if is_workbook_dag and metadata["dag_id"] not in loaded_ids:
         raise ValueError("Airflow loaded no DAG matching the declared dag_id")
-    return {"valid": True, **metadata, "airflow_loaded": True}
+    result = {"valid": True, **metadata, "airflow_loaded": True}
+    if not is_workbook_dag:
+        result["dag_ids"] = loaded_ids
+    return result
 
 
 def publish_file(name: str, content: str | None = None) -> dict[str, Any]:

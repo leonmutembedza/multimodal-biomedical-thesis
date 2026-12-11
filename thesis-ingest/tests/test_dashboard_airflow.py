@@ -117,6 +117,7 @@ def test_dashboard_keeps_invalid_trigger_input_as_bad_request(monkeypatch):
 
 
 def test_workbook_routes_read_save_validate_publish(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard_api.workbook, "DAGS_DIR", tmp_path)
     monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / ".drafts")
     monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", tmp_path)
     monkeypatch.setattr(dashboard_api.workbook, "api_is_loopback", lambda: True)
@@ -154,6 +155,7 @@ def test_workbook_routes_read_save_validate_publish(monkeypatch, tmp_path):
 
 
 def test_frontend_workbook_dag_id_routes(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard_api.workbook, "DAGS_DIR", tmp_path)
     monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / ".drafts")
     monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", tmp_path)
     monkeypatch.setattr(dashboard_api.workbook, "api_is_loopback", lambda: True)
@@ -204,6 +206,7 @@ def test_workbook_rejects_non_flat_or_non_python_paths(name):
 
 
 def test_workbook_validation_requires_syntax_and_eligibility(monkeypatch, tmp_path):
+    monkeypatch.setattr(dashboard_api.workbook, "DAGS_DIR", tmp_path)
     monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / ".drafts")
     monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", tmp_path)
     monkeypatch.setattr(dashboard_api.workbook, "_load_with_airflow", lambda _: pytest.fail("must reject before Airflow"))
@@ -226,3 +229,32 @@ def test_workbook_api_rejects_writes_when_non_loopback(monkeypatch):
     handler.do_POST()
 
     assert handler.response[0] == 403
+
+
+def test_workbook_lists_and_edits_existing_airflow_dag_file(monkeypatch, tmp_path):
+    dags_dir = tmp_path / "dags"
+    dags_dir.mkdir()
+    source_path = dags_dir / "multimodal_biomedical_pipeline.py"
+    source = "from airflow import DAG\n\ndef build():\n    return DAG('thesis_ingestion')\n"
+    source_path.write_text(source)
+    monkeypatch.setattr(dashboard_api.workbook, "DAGS_DIR", dags_dir)
+    monkeypatch.setattr(dashboard_api.workbook, "WORKBOOK_DIR", dags_dir / "workbook")
+    monkeypatch.setattr(dashboard_api.workbook, "DRAFT_DIR", tmp_path / "drafts")
+    monkeypatch.setattr(
+        dashboard_api.workbook,
+        "_load_with_airflow",
+        lambda _content: {"dag_ids": ["thesis_ingestion", "thesis_silver", "thesis_gold"], "errors": {}},
+    )
+
+    listed = dashboard_api.workbook.files()
+    assert listed[0]["dag_id"] == "multimodal_biomedical_pipeline"
+    assert listed[0]["status"] == "published"
+    assert dashboard_api.workbook.read_dag("multimodal_biomedical_pipeline")["source"] == source
+
+    changed = source + "# edit\n"
+    dashboard_api.workbook.update_dag("multimodal_biomedical_pipeline", changed)
+    assert source_path.read_text() == source
+    assert dashboard_api.workbook.read_dag("multimodal_biomedical_pipeline")["source"] == changed
+    result = dashboard_api.workbook.publish_file("multimodal_biomedical_pipeline.py")
+    assert result["dag_ids"] == ["thesis_ingestion", "thesis_silver", "thesis_gold"]
+    assert source_path.read_text() == changed
