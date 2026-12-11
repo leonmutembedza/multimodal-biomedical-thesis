@@ -94,6 +94,7 @@ services:
       BRONZE_ROOT: /data/bronze
       SILVER_ROOT: /data/silver
       GOLD_ROOT: /data/gold
+      ICBHI_SOURCE: /data/icbhi-source
       CATALOG_DSN: postgresql://${CATALOG_DB_USER:-catalog}:${CATALOG_DB_PASSWORD:?Set CATALOG_DB_PASSWORD in .env}@catalog-db:5432/${CATALOG_DB_NAME:-catalog}?sslmode=disable
       CATALOG_SOURCE_DSN: ""
     volumes:
@@ -102,6 +103,7 @@ services:
       - ./bronze:/data/bronze
       - ./silver:/data/silver
       - ./gold:/data/gold
+      - ${ICBHI_SOURCE:-./icbhi-input}:/data/icbhi-source:ro
       - airflow-home:/home/airflow
     command: airflow scheduler
     ports:

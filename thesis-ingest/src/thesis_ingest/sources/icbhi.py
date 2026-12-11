@@ -56,6 +56,18 @@ class ICBHISource(Source):
             )
 
         entries = ctx.storage.dataset_files("icbhi")
+        usable_wavs = [
+            path
+            for _, path in entries
+            if path.suffix.lower() == ".wav" and self.pattern.fullmatch(path.stem)
+        ]
+        if not usable_wavs:
+            raise FileNotFoundError(
+                "ICBHI input contains no recording WAVs with expected names like "
+                "101_1b1_Al_sc_Meditron.wav. Set ICBHI_SOURCE in .env to the "
+                "downloaded ZIP or extracted ICBHI folder. In Docker, the source is "
+                "mounted into the Airflow scheduler at /data/icbhi-source."
+            )
         self.files = [path for _, path in entries]
         self.diagnosis: dict[str, str] = {}
         self.diagnosis_sources: dict[str, dict[str, object]] = {}

@@ -129,6 +129,8 @@ Configuration is read from `.env` or environment variables: `GCS_BUCKET_MOUNT`, 
 
 The six adapters process PPG (BIDMC, BUT PPG, VitalDB), heart and respiratory audio (CirCor, ICBHI), and NIH PNG images. PPG processing splits on missing samples and timestamp gaps. Audio preserves channels and does not apply peak normalization by default. Silver preserves grayscale pixel depth for NIH images. See the [modality transformation notes](docs/transformations/README.md) for output contracts.
 
+ICBHI requires a manual download. Set `ICBHI_SOURCE` in `.env` to the host path of the dataset ZIP or extracted folder; Docker mounts it read-only at `/data/icbhi-source`. For example, `ICBHI_SOURCE=/home/leon/datasets/icbhi.zip`. The Airflow ingestion task now fails clearly if no correctly named recording WAVs are found instead of reporting a successful zero-file run.
+
 Run records are visible in `catalog.silver_processing_runs`, `catalog.silver_entities`, `catalog.dq_results`, and `catalog.quarantine`. Local outputs are versioned as `SILVER_ROOT/<dataset>/tables/versions/<version>/runs/<run_id>/`; `manifest.json` lists promoted Parquet partitions. The Silver catalog browser reads those entities and previews normalized signals/images.
 
 The API and dashboard endpoints are `GET /api/silver/datasets` and `POST /api/silver/runs` with `{ "dataset_id": "bidmc", "execution_mode": "local" }`; the API triggers Airflow DAG `thesis_silver`. The DAG has source selection, Bronze discovery, modality-specific transform/DQ/quality-gate/promotion, and reconciliation tasks.

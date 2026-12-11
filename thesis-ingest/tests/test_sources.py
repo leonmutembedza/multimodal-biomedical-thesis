@@ -101,6 +101,15 @@ def test_icbhi_zip_extracts_flattened_without_touching_input(tmp_path):
     }
 
 
+def test_icbhi_rejects_empty_source_instead_of_succeeding_with_zero_records(tmp_path):
+    source_folder = tmp_path / "empty-icbhi"
+    source_folder.mkdir()
+    source = ICBHISource()
+
+    with pytest.raises(FileNotFoundError, match="no recording WAVs"):
+        source.prepare(_icbhi_context(tmp_path, source_folder))
+
+
 def test_icbhi_refreshes_same_size_changed_member(tmp_path):
     archive_path = tmp_path / "icbhi.zip"
     stem = "101_1b1_Al_sc_Meditron"

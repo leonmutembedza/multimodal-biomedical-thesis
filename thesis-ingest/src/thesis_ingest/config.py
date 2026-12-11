@@ -14,6 +14,7 @@ class Settings(BaseSettings):
         # reopening the host-mounted secrets file as the unprivileged Airflow user.
         env_file=_ENV_FILE if os.access(_ENV_FILE, os.R_OK) else None,
         case_sensitive=False,
+        env_ignore_empty=True,
         extra="ignore",
     )
     catalog_dsn: str = "sqlite:///catalog.db"
