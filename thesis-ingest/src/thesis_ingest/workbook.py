@@ -191,14 +191,16 @@ def _dag_metadata(content: str, *, require_ingestion: bool = True) -> dict[str, 
 
 
 def _load_with_airflow(content: str) -> dict[str, Any]:
-    """Ask Airflow's DagBag to import the candidate in an isolated temp folder."""
+    """Validate with local Airflow, falling back to the Airflow scheduler container."""
     script = (
         "import json, sys; from airflow.models.dagbag import DagBag; "
         "bag=DagBag(dag_folder=sys.argv[1], include_examples=False, safe_mode=False); "
         "print(json.dumps({'dag_ids': sorted(bag.dag_ids), 'errors': "
         "{str(k): str(v) for k,v in bag.import_errors.items()}}))"
     )
-    with tempfile.TemporaryDirectory(prefix="workbook-dag-") as temp_dir:
+    validation_root = PROJECT_ROOT / ".runtime" / "workbook-validation"
+    validation_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dag-", dir=validation_root) as temp_dir:
         candidate = Path(temp_dir) / "candidate.py"
         candidate.write_text(content, encoding="utf-8")
         env = os.environ.copy()
@@ -215,6 +217,30 @@ def _load_with_airflow(content: str) -> dict[str, Any]:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError(f"Airflow DAG loading check could not run: {exc}") from exc
+        if result.returncode and "No module named 'airflow'" in result.stderr:
+            container_root = os.getenv(
+                "AIRFLOW_PROJECT_DIR_IN_CONTAINER", "/opt/multimodal-biomedical-pipeline"
+            ).rstrip("/")
+            relative_dir = Path(temp_dir).relative_to(PROJECT_ROOT).as_posix()
+            container_dir = f"{container_root}/{relative_dir}"
+            compose_file = PROJECT_ROOT / "docker-compose.airflow.yml"
+            try:
+                result = subprocess.run(
+                    [
+                        "docker", "compose", "-f", str(compose_file), "exec", "-T",
+                        "airflow-scheduler", "python", "-c", script, container_dir,
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    env=env,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise ValueError(
+                    "Airflow is not installed in the dashboard Python environment, and "
+                    f"the scheduler container could not validate the DAG: {exc}. Start Airflow and retry."
+                ) from exc
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()[-1000:]
         raise ValueError(f"Airflow DAG loading check failed: {detail}")

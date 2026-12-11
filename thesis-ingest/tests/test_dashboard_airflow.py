@@ -222,6 +222,27 @@ def test_workbook_rejects_remote_bind(monkeypatch):
     assert not dashboard_api.workbook.api_is_loopback()
 
 
+def test_workbook_validation_uses_airflow_scheduler_when_host_lacks_airflow(monkeypatch):
+    calls = []
+
+    def fake_run(command, **_kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1, stderr="ModuleNotFoundError: No module named 'airflow'", stdout="")
+        return SimpleNamespace(returncode=0, stderr="", stdout='{"dag_ids": ["test_dag"], "errors": {}}\n')
+
+    monkeypatch.setattr(dashboard_api.workbook.subprocess, "run", fake_run)
+
+    loaded = dashboard_api.workbook._load_with_airflow("from airflow import DAG\ndag = DAG('test_dag')")
+
+    assert loaded == {"dag_ids": ["test_dag"], "errors": {}}
+    assert calls[1][:6] == [
+        "docker", "compose", "-f", str(dashboard_api.workbook.PROJECT_ROOT / "docker-compose.airflow.yml"),
+        "exec", "-T",
+    ]
+    assert calls[1][6] == "airflow-scheduler"
+
+
 def test_workbook_api_rejects_writes_when_non_loopback(monkeypatch):
     monkeypatch.setattr(dashboard_api.workbook, "api_is_loopback", lambda: False)
     handler = _handler(b'{"path":"x.py","content":"pass"}', "/api/workbook/files")
