@@ -571,7 +571,7 @@ export default function LovableDashboard() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
+        <main className={page === "Workbook" ? "min-h-0 w-full flex-1 p-0" : "mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6"}>
           {page === "Workbook" ? <WorkbookView /> : !data ? (
             <section className="mx-auto mt-10 max-w-xl rounded-lg border border-border bg-card p-8 text-center shadow-sm" role="status">
               <div className={`mx-auto flex size-11 items-center justify-center rounded-full ${apiConnected ? "bg-status-queued/10 text-status-queued" : "bg-status-failed/10 text-status-failed"}`}>

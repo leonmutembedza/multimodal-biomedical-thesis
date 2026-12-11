@@ -104,18 +104,18 @@ export function WorkbookView() {
 
   const dirty = source !== savedSource;
   return (
-    <section className="space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div><h1 className="text-xl font-semibold">DAG Workbook</h1><p className="text-sm text-muted-foreground">Edit, validate, and publish Airflow DAGs.</p></div>
+    <section className="flex h-[calc(100dvh-3.5rem)] min-h-[520px] flex-col bg-background">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
+        <div><h1 className="text-lg font-semibold">DAG Workbook</h1><p className="text-xs text-muted-foreground">Edit, validate, and publish Airflow DAGs.</p></div>
         <button type="button" onClick={() => void run("create")} disabled={busy} className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm hover:bg-muted"><FilePlus2 className="size-4"/>New DAG</button>
       </header>
-      <div className="grid min-h-[620px] overflow-hidden rounded-lg border border-border bg-card lg:grid-cols-[230px_minmax(0,1fr)]">
-        <aside className="border-b border-border p-3 lg:border-b-0 lg:border-r">
+      <div className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-[240px_minmax(0,1fr)]">
+        <aside className="max-h-40 overflow-y-auto border-b border-border bg-muted/20 p-3 lg:max-h-none lg:border-b-0 lg:border-r">
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">DAG files</div>
           {dags.map((dag) => <button key={dag.dag_id} type="button" onClick={() => void selectDag(dag.dag_id)} className={`mb-1 flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm ${selected === dag.dag_id ? "bg-primary/10 text-primary" : "hover:bg-muted"}`}><FileCode2 className="size-4 shrink-0"/><span className="min-w-0 flex-1 truncate">{dag.file_name || `${dag.dag_id}.py`}</span><span className="text-[10px] text-muted-foreground">{dag.status || "draft"}</span></button>)}
           {!dags.length && !error && <p className="px-2 py-3 text-xs text-muted-foreground">No workbook DAGs yet.</p>}
         </aside>
-        <div className="flex min-w-0 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
             <div className="flex items-center gap-2 text-sm font-medium"><FileCode2 className="size-4 text-primary"/>{selected ? `${selected}.py` : "No DAG selected"}<span className={`rounded-full px-2 py-0.5 text-[10px] ${status === "published" ? "bg-status-success/10 text-status-success" : "bg-status-queued/10 text-status-queued"}`}>{dirty ? "unsaved draft" : status || "draft"}</span></div>
             <div className="flex flex-wrap gap-1.5">
@@ -124,7 +124,7 @@ export function WorkbookView() {
               <button type="button" onClick={() => void run("publish")} disabled={busy || !selected || dirty || validation?.valid !== true} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-xs text-primary-foreground disabled:opacity-50"><Send className="size-3.5"/>Publish</button>
             </div>
           </div>
-          <div className="min-h-[380px] flex-1">
+          <div className="min-h-0 flex-1">
             <Editor height="100%" language="python" theme="vs-dark" value={source} onChange={(value) => setSource(value || "")} options={{ minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, automaticLayout: true, readOnly: !selected }} />
           </div>
           {(error || validation) && <div className="border-t border-border p-3 text-xs" role={error ? "alert" : "status"}>
