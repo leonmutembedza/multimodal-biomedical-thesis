@@ -30,7 +30,7 @@ The current draft reports preliminary local results only because they are summar
 | CirCor integrity and label agreement | `thesis/ml-readiness-evidence.md` | State the selected-record subset and do not generalize to the full corpus |
 | NIH image integrity and bounding-box fixture | `thesis/ml-readiness-evidence.md` | Clearly separate real-image verification from the synthetic geometry fixture |
 
-These are provenance checks for the draft, not additional experimental results. TODO: attach or archive the referenced machine-readable outputs and verify that each cited count can be reproduced from them.
+These are provenance checks for the draft, not additional experimental results. The draft currently treats `thesis/ml-readiness-evidence.md` as the narrative evidence record; the referenced machine-readable outputs are still TODO. Before submission, attach or archive those outputs and verify that each cited count can be reproduced from them.
 
 ## Proposed evaluation record
 

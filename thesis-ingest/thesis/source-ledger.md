@@ -23,7 +23,7 @@ Read on 2026-12-01; repository evidence was rechecked on 2026-12-03. The locator
 
 ## Project evidence inventory
 
-The current repository revision is `468e920`. This revision identifies the implementation snapshot used for the current draft; it does not replace run identifiers or result manifests.
+The current repository revision is `468e920`, rechecked on 2026-12-11. This revision identifies the implementation snapshot used for the current draft; it does not replace run identifiers or result manifests.
 
 - Implementation: `src/thesis_ingest/` — inspect exact current behavior before describing it.
 - Orchestration: `dags/`, `src/thesis_ingest/workflows/`.
@@ -37,3 +37,19 @@ The current repository revision is `468e920`. This revision identifies the imple
 - TODO: identify and read primary sources on data lakehouse architecture, provenance, and reproducible data pipelines.
 - TODO: review official documentation and citation requirements for every included dataset.
 - TODO: record DOI/URL, exact claims supported, and access date for each new source.
+
+## Draft citation coverage audit
+
+The current `thesis/draft.md` cites the seven sources below. Each has a matching ledger entry or full entry in the draft reference list; this is a completeness check, not a judgment that the literature review is sufficient.
+
+| Draft citation | Ledger status | Next check |
+|---|---|---|
+| Kahn et al. (2015) | Ledger entry present | Confirm the final text does not generalize its distributed clinical-data context beyond the evidence |
+| Kahn et al. (2016) | Ledger entry present | Map each adopted quality dimension to the project's actual rule and denominator |
+| Armbrust et al. (2021) | Ledger entry present | Use the paper for architecture motivation, not as evidence for this project's performance |
+| Moreau and Missier (2013) | Ledger entry present | Explain which provenance concepts are implemented and which are only conceptual mappings |
+| Yagis et al. (2021) | Ledger entry present | Keep the leakage finding tied to the reported MRI experiment and justify its relevance to subject splits |
+| National Academies (2026) | Guidance entry present | Confirm the exact module locator used for record keeping and transparent data handling |
+| Peffers et al. (2007) | Guidance entry present | Confirm the design-science framing with the supervisor before presenting it as the thesis method |
+
+TODO: add dataset-specific primary citations and modality-method sources before the related-work chapter is considered complete.
