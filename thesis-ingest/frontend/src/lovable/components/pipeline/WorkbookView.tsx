@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { FileCode2, Play, Save, Send, ShieldCheck } from "lucide-react";
 import { apiUrl } from "@/lib/pipeline-types";
 import { ProjectEditor } from "./ProjectEditor";
@@ -8,7 +8,31 @@ const Editor = lazy(() => import("./WorkbookMonaco"));
 type WorkbookDag = { dag_id: string; file_name?: string; status?: "draft" | "published"; updated_at?: string };
 type Validation = { valid: boolean; errors?: (string | { message?: string; line?: number })[] };
 
-const STARTER = `from airflow.sdk import DAG\nfrom airflow.providers.standard.operators.empty import EmptyOperator\nfrom pendulum import datetime\n\nwith DAG(\n    dag_id="my_ingestion_pipeline",\n    start_date=datetime(2026, 1, 1),\n    schedule=None,\n    catchup=False,\n    is_paused_upon_creation=False,\n    tags=["pipeline_type=ingestion"],\n) as dag:\n    start = EmptyOperator(task_id="start")\n    finish = EmptyOperator(task_id="finish")\n    start >> finish\n`;
+function starter(dagId: string, projectId: string) {
+  return `from airflow.sdk import DAG
+from pendulum import datetime
+
+from thesis_ingest.projects.airflow import add_project_tasks
+from thesis_ingest.projects.registry import releases
+
+PIPELINE_NAME = "${projectId}"
+
+# Only expose this manual entry point when the project has an active release.
+project = next((r for r in releases() if r["id"] == PIPELINE_NAME and r.get("active")), None)
+if project:
+    with DAG(
+        dag_id="${dagId}",
+        description="Run the active ${projectId} Workbook project",
+        start_date=datetime(2026, 1, 1),
+        schedule=None,
+        catchup=False,
+        is_paused_upon_creation=False,
+        max_active_runs=1,
+        tags=["pipeline_type=ingestion"],
+    ) as dag:
+        add_project_tasks(dag, project)
+`;
+}
 
 export function WorkbookView() {
   const [legacy, setLegacy] = useState(false);
@@ -29,6 +53,8 @@ export function WorkbookView() {
 }
 
 function DagEditor() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [projects, setProjects] = useState<{id: string; digest?: string}[]>([]);
   const [treeOpen, setTreeOpen] = useState(true);
   const [dags, setDags] = useState<WorkbookDag[]>([]);
   const [selected, setSelected] = useState("");
@@ -71,20 +97,22 @@ function DagEditor() {
     void loadList().finally(() => setBusy(false)).catch((reason) => setError(reason instanceof Error ? reason.message : "Workbook API unavailable"));
   }, []);
 
-  const run = async (action: "save" | "validate" | "publish" | "create") => {
+  const run = async (action: "save" | "validate" | "publish" | "create", form?: FormData) => {
     setBusy(true);
     setError("");
     setValidation(null);
     try {
       let dagId = selected;
       if (action === "create") {
-        dagId = window.prompt("New DAG id (letters, numbers, and underscores)")?.trim() || "";
-        if (!dagId) return;
-        if (!/^[a-zA-Z][a-zA-Z0-9_]{2,100}$/.test(dagId)) throw new Error("Enter a valid DAG id (3–101 letters, numbers, or underscores). ");
+        dagId = String(form?.get("filename") ?? "").trim().replace(/\.py$/, "");
+        const projectId = String(form?.get("project") ?? "").trim();
+        if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(dagId)) throw Error("Enter a Python filename starting with a letter. Use letters, numbers, underscores or hyphens.");
+        if (!/^[a-z][a-z0-9_]{0,47}$/.test(projectId)) throw Error("Enter a valid project ID using lowercase letters, numbers or underscores.");
         await request("/api/workbook/dags", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ dag_id: dagId, source: STARTER.replace("my_ingestion_pipeline", dagId) }),
+          body: JSON.stringify({ dag_id: dagId, source: starter(dagId, projectId) }),
         });
+        dialog.current?.close();
         await loadList(dagId);
         setStatus("draft");
         setError("");
@@ -137,7 +165,10 @@ function DagEditor() {
   function createDag() {
     if (dirty && !window.confirm("Discard unsaved changes and create another DAG?")) return;
     setTreeOpen(true);
-    void run("create");
+    setError("");
+    dialog.current?.querySelector("form")?.reset();
+    dialog.current?.showModal();
+    void request("/api/projects").then(body => setProjects(body.projects ?? [])).catch(() => setProjects([]));
   }
   async function refreshTree() {
     setBusy(true);
@@ -153,6 +184,29 @@ function DagEditor() {
   }
   return (
     <section className="flex h-full flex-col bg-background">
+      <dialog ref={dialog} aria-labelledby="create-dag-title" onClose={() => setError("")}
+        className="m-auto w-[min(26rem,92vw)] rounded-xl border border-border bg-card p-5 text-foreground shadow-xl backdrop:bg-black/50">
+        <form className="space-y-4 text-sm" onSubmit={event => {
+          event.preventDefault();
+          void run("create", new FormData(event.currentTarget));
+        }}>
+          <h2 className="text-lg font-semibold" id="create-dag-title">New Airflow DAG</h2>
+          <label className="block">Filename
+            <input autoFocus required name="filename" placeholder="mimic_dag.py" className="mt-1 block w-full rounded-md border border-border bg-background p-2"/>
+            <span className="text-xs text-muted-foreground">The filename without .py becomes the DAG ID.</span>
+          </label>
+          <label className="block">Workbook project
+            <input required name="project" list="dag-projects" placeholder="Choose or enter a project ID" className="mt-1 block w-full rounded-md border border-border bg-background p-2"/>
+            <datalist id="dag-projects">{projects.map(p => <option key={p.id} value={p.id}>{p.digest ? "Published" : "Draft"}</option>)}</datalist>
+            <span className="text-xs text-muted-foreground">Publish the project before validating the DAG. Airflow uses its active release.</span>
+          </label>
+          {error && <p role="alert" className="text-destructive">{error}</p>}
+          <div className="flex justify-end gap-3">
+            <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>Cancel</button>
+            <button disabled={busy} className="rounded-md bg-primary px-3 py-2 text-primary-foreground">Create DAG</button>
+          </div>
+        </form>
+      </dialog>
       <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden lg:grid-cols-[245px_minmax(0,1fr)] lg:grid-rows-1">
         <aside aria-label="Airflow DAG explorer" className="project-explorer max-h-52 lg:max-h-none">
           <header>
