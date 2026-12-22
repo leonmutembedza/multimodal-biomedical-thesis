@@ -1,3 +1,4 @@
+import gzip
 import zipfile
 from pathlib import Path
 
@@ -5,12 +6,14 @@ import httpx
 import pytest
 
 from thesis_ingest.config import Settings
+from thesis_ingest.core.models import RecordPlan
 from thesis_ingest.sources.base import IngestContext
 from thesis_ingest.sources.bidmc import BIDMCSource
 from thesis_ingest.sources.butppg import BUTPPGSource, _read_quality
 from thesis_ingest.sources.icbhi import ICBHISource
 from thesis_ingest.sources.nih_cxr14 import NIHCXR14Source
 from thesis_ingest.sources.util import read_png_header
+from thesis_ingest.sources.vitaldb import VitalDBSource
 from thesis_ingest.storage import make_storage
 
 
@@ -33,6 +36,34 @@ def test_butppg_reads_release_headers_and_headerless_quality_rows(tmp_path):
     assert _read_quality(labels) == expected
     labels.write_text("100001_PPG,0,83\n", encoding="utf-8")
     assert _read_quality(labels) == expected
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_vitaldb_matches_case_metadata(tmp_path, encoding):
+    settings = Settings(bronze_root=tmp_path, local_bronze_root=tmp_path, vitaldb_max_tracks=1)
+    meta = tmp_path / "vitaldb" / "meta"
+    meta.mkdir(parents=True)
+    (meta / "cases.csv").write_text("caseid,group\n1,A\n2,B\n", encoding=encoding)
+    (meta / "trks.csv").write_text("caseid,tname,tid\n2,SNUADC/PLETH,test\n", encoding=encoding)
+    with httpx.Client() as client:
+        ctx = IngestContext(settings, client, make_storage(settings))
+        source = VitalDBSource()
+        source.prepare(ctx)
+        _, track = source.plan(ctx)
+    assert track.attrs["subject_info"] == {"caseid": "2", "group": "B"}
+    assert {ref["role"] for ref in track.attrs["dataset_metadata_sources"]} == {"track_index", "case_metadata"}
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_vitaldb_track_stats_with_sparse_timestamps(tmp_path, compressed):
+    path = tmp_path / "track.csv"
+    data = b"Time,PLETH\n0,20\n0.1,NaN\n,\n,21\n0.4,22\n"
+    path.write_bytes(gzip.compress(data) if compressed else data)
+    track = RecordPlan("case1_test", "1", [], "csv")
+    VitalDBSource().enrich(track, {"track.csv": path})
+    assert track.native_format == ("csv.gz" if compressed else "csv")
+    assert track.attrs == {"channels": ["PLETH"], "duration_s": 0.4, "sampling_rate_hz": 10,
+                           "n_rows": 5, "n_missing": 2}
 
 
 def test_icbhi_filename_and_annotation_counts(tmp_path):

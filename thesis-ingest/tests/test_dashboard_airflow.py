@@ -197,6 +197,9 @@ def test_frontend_workbook_dag_id_routes(monkeypatch, tmp_path):
     handler.do_POST()
     assert handler.response[1]["published"] is True
     assert (tmp_path / "custom_ingest.py").read_text() == updated
+    assert (tmp_path / "custom_ingest.py").stat().st_mode & 0o004
+    assert not (tmp_path / ".drafts/custom_ingest.py").stat().st_mode & 0o077
+    assert dashboard_api.workbook.read_dag("custom_ingest")["status"] == "published"
 
 
 @pytest.mark.parametrize("name", ["../escape.py", "/tmp/escape.py", "nested/escape.py", "bad name.py", "bad.py.txt"])
@@ -226,6 +229,8 @@ def test_workbook_validation_uses_airflow_scheduler_when_host_lacks_airflow(monk
     calls = []
 
     def fake_run(command, **_kwargs):
+        assert "test_dag" in _kwargs["input"]
+        assert "sys.stdin.buffer.read()" in command[-1]
         calls.append(command)
         if len(calls) == 1:
             return SimpleNamespace(returncode=1, stderr="ModuleNotFoundError: No module named 'airflow'", stdout="")

@@ -70,6 +70,9 @@ export type LineageRow = {
 };
 
 export type PipelineConfig = {
+  executor?: "local" | "spark";
+  spark_master?: string;
+  spark_driver_host?: string;
   catalog_configured: boolean;
   bronze_root: string;
   airflow_api_url: string;
@@ -146,6 +149,8 @@ export type SignalData = {
 };
 
 export type LayerRecord = {
+  split?: string | null;
+  metadata?: { qc_status?: string; qc_flags?: string[] };
   id: string;
   subject: string | null;
   version: string;
@@ -171,6 +176,10 @@ export type PageId =
   | "Gold processing runs"
   | "Gold quality checks"
   | "Gold lineage"
+  | "Playground"
+  | "Agents"
+  | "Experiments"
+  | "Models"
   | "Settings";
 
 export function apiUrl(path: string): string {

@@ -89,7 +89,7 @@ TODO: Confirm final evaluation measures and cohort scope, establish baselines an
 
 ## 5. Preliminary engineering results
 
-Table 1 summarizes selected local SQLite runs from the [evaluation record](ml-readiness-evidence.md). Published checksums, saved-file integrity, record reconciliation, and target agreement measure distinct properties and are reported separately in that record.
+Table 1 summarizes selected local SQLite runs from the [evaluation record](ml-readiness-evidence.md), reviewed against repository revision `468e920`. Published checksums, saved-file integrity, record reconciliation, and target agreement measure distinct properties and are reported separately in that record. The revision identifies the implementation snapshot; run identifiers and configuration details remain the authoritative provenance for each result.
 
 **Table 1. Selected local integrity and target-transfer results.**
 
@@ -105,6 +105,8 @@ An earlier BUT PPG release passed artifact verification while every required tar
 ## 6. Limitations and open decisions
 
 The runs in Table 1 support technical claims about file integrity, structural reconciliation, and faithful label transfer for the stated inputs. The local NIH images represent a subset of the full release. One VitalDB track was available, and no ICBHI recordings were locally available. Audio breadth and representative image-label evaluation therefore require additional evidence. Any interpretation of label or feature validity beyond source agreement requires a task-specific external reference. Runtime observations from one local run cannot estimate a performance distribution or the effect of distributed execution.
+
+The NIH geometry result has a narrower interpretation: the synthetic fixture checks the coordinate transformation and padding logic, while the local image subset checks file integrity and decoding. Together they do not demonstrate that the dataset contains correctly localized lesions, nor do they evaluate a segmentation model. The thesis should keep these software-contract checks separate from biomedical annotation validity.
 
 TODO: Confirm the research question and institutional requirements. Verify access and licensing for the dataset versions used. Expand the literature review to the individual signal, audio, and image methods, and report rule-level results with denominators.
 

@@ -1,16 +1,15 @@
+import { LayerPreview } from "./LayerPreview";
 import { useEffect, useState } from "react";
 import {
   Activity,
   ArrowRight,
   ArrowUpRight,
   ChevronLeft,
-  Database,
   FileWarning,
   Gauge,
   Layers3,
   ListChecks,
   ShieldCheck,
-  Waves,
 } from "lucide-react";
 import {
   apiUrl,
@@ -39,7 +38,9 @@ export function MedallionLayerView({
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [layerError, setLayerError] = useState("");
   const [activeRecordId, setActiveRecordId] = useState("");
-  const [compareMode, setCompareMode] = useState<"side" | "stack">("side");
+  const [offset, setOffset] = useState(0);
+  const [search, setSearch] = useState("");
+  const [total, setTotal] = useState(0);
 
   const layer = page.startsWith("Silver") ? "silver" : "gold";
   const q = query.toLowerCase();
@@ -57,12 +58,14 @@ export function MedallionLayerView({
     setLayerError("");
     setLayerRecords([]);
     setActiveRecordId("");
-    void fetch(apiUrl(`/api/layers/${layer}/datasets/${encodeURIComponent(selectedDataset)}?limit=250`), {
+    void fetch(apiUrl(`/api/layers/${layer}/datasets/${encodeURIComponent(selectedDataset)}?limit=50&offset=${offset}&q=${encodeURIComponent(search)}`), {
       signal: controller.signal,
     })
       .then(async (r) => {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || `Could not load ${layer} records from the API.`);
+        if (controller.signal.aborted) return;
+        setTotal(j.total);
         const list: LayerRecord[] = j.records || [];
         setLayerRecords(list);
         setActiveRecordId(list[0]?.id ?? "");
@@ -77,7 +80,7 @@ export function MedallionLayerView({
         if (!controller.signal.aborted) setLoadingRecords(false);
       });
     return () => controller.abort();
-  }, [selectedDataset, layer]);
+  }, [selectedDataset, layer, offset, search]);
 
   if (page === "Settings") {
     const items = [
@@ -296,14 +299,14 @@ export function MedallionLayerView({
       <section className="rounded-lg border border-border bg-card">
         <div className="border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold capitalize">{layer} dataset catalog ({datasets.length})</h2>
-          <p className="text-xs text-muted-foreground">Select a dataset to compare Bronze, Silver, and Gold artifacts.</p>
+          <p className="text-xs text-muted-foreground">Select a dataset to preview {layer === "silver" ? "cleaned recordings and images" : "ML features and dataset splits"}.</p>
         </div>
         <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
           {datasets.map((d) => (
             <button
               key={d.id}
               type="button"
-              onClick={() => setSelectedDataset(d.id)}
+              onClick={() => { setOffset(0); setSearch(""); setSelectedDataset(d.id); }}
               className="flex flex-col justify-between rounded-lg border border-border bg-background p-4 text-left transition-colors hover:border-primary/50 hover:bg-accent/40"
             >
               <div className="flex items-center justify-between">
@@ -327,41 +330,26 @@ export function MedallionLayerView({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setSelectedDataset("")}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
-          >
-            <ChevronLeft className="size-3.5" /> Datasets
-          </button>
-          <h2 className="text-sm font-semibold">
-            {data.datasets.find((d) => d.id === selectedDataset)?.name ?? selectedDataset}
-          </h2>
-        </div>
-        <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setCompareMode("side")}
-            className={`rounded px-2.5 py-1 font-medium ${compareMode === "side" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-          >
-            Side by side
-          </button>
-          <button
-            type="button"
-            onClick={() => setCompareMode("stack")}
-            className={`rounded px-2.5 py-1 font-medium ${compareMode === "stack" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-          >
-            Stacked
-          </button>
-        </div>
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setSelectedDataset("")}
+          className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
+        >
+          <ChevronLeft className="size-3.5" /> Datasets
+        </button>
+        <h2 className="text-sm font-semibold">
+          {data.datasets.find((d) => d.id === selectedDataset)?.name ?? selectedDataset}
+        </h2>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
         <section className="overflow-hidden rounded-lg border border-border bg-card lg:col-span-4">
           <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-muted-foreground">
-            Records ({layerRecords.length})
+            Records ({fmt(total)})
+            <input type="search" aria-label="Find record" placeholder="Find record by ID" value={search}
+              onChange={e => { setSearch(e.target.value); setOffset(0); }}
+              className="mt-2 w-full rounded-md border border-border bg-background px-2 py-2 font-normal text-foreground" />
           </div>
           <div className="max-h-[420px] divide-y divide-border overflow-y-auto">
             {loadingRecords && <div className="p-4 text-xs text-muted-foreground">Loading records from the API…</div>}
@@ -374,7 +362,7 @@ export function MedallionLayerView({
                   activeRecordId === rec.id ? "bg-accent font-semibold text-accent-foreground" : "hover:bg-muted/40"
                 }`}
               >
-                <span className="font-mono">{rec.id}</span>
+                <span className="min-w-0 truncate font-mono" title={rec.id}>{rec.id}</span>
                 <span className="text-muted-foreground">{rec.version}</span>
               </button>
             ))}
@@ -383,32 +371,19 @@ export function MedallionLayerView({
               <div className="p-4 text-xs text-muted-foreground">No records were returned by the API for this layer.</div>
             )}
           </div>
+          {total > 50 && <div className="flex items-center justify-between border-t border-border p-3 text-xs">
+            <button disabled={!offset || loadingRecords} className="disabled:opacity-40" onClick={() => setOffset(offset-50)}>Previous</button>
+            {offset+1}–{Math.min(offset+50,total)}
+            <button disabled={offset+50>=total || loadingRecords} className="disabled:opacity-40" onClick={() => setOffset(offset+50)}>Next</button>
+          </div>}
         </section>
 
-        <section className="rounded-lg border border-border bg-card p-4 lg:col-span-8">
+        <section className="min-w-0 rounded-lg border border-border bg-card p-4 lg:col-span-8">
           {activeRecord ? (
-            <div className={`grid gap-3 ${compareMode === "side" ? "md:grid-cols-3" : "grid-cols-1"}`}>
-              {(
-                [
-                  ["bronze", "Raw source", activeRecord.bronze_uri, Database],
-                  ["silver", "Normalized", activeRecord.silver_uri, Waves],
-                  ["gold", "ML-ready", activeRecord.gold_image_uri ?? activeRecord.gold_uri, Layers3],
-                ] as const
-              ).map(([stage, label, uri, Icon]) => (
-                <div key={stage} className="rounded-md border border-border bg-background p-3.5">
-                  <div className="flex items-center justify-between">
-                    <LayerBadge layer={stage} />
-                    <Icon className="size-3.5 text-muted-foreground" />
-                  </div>
-                  <div className="mt-2 text-xs font-semibold text-foreground">{label}</div>
-                  <div className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
-                    {uri ?? "Not generated"}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <LayerPreview key={JSON.stringify([layer, selectedDataset, activeRecord.id, activeRecord.version])}
+              layer={layer} dataset={selectedDataset} record={activeRecord} />
           ) : (
-            <div className="py-12 text-center text-sm text-muted-foreground">Select a record to compare layers.</div>
+            <div className="py-12 text-center text-sm text-muted-foreground">Select a record to preview.</div>
           )}
         </section>
       </div>

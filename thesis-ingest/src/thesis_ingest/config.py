@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     airflow_api_url: str = "http://localhost:8080/api/v2"
     airflow_username: str = "leon"
     airflow_password: str = ""
+    ml_task_image: str = ""
+    ml_task_image_gpu: str = ""
+    ml_cuda_device: str = "0"
 
 
 @lru_cache

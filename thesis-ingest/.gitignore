@@ -30,3 +30,4 @@ catalog.db-wal
 catalog.db*
 *.sqlite
 *.sqlite3
+thesis/**

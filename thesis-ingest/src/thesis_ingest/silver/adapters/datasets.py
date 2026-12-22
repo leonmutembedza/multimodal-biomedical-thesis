@@ -8,6 +8,7 @@ import hashlib
 import itertools
 import math
 import re
+from array import array
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -92,21 +93,23 @@ class PPGAdapter(DatasetAdapter):
             with opener(primary.path, "rt", encoding="utf-8-sig", errors="replace", newline="") as handle:
                 reader = csv.reader(handle)
                 names = next(reader, [])
-                rows: list[tuple[float, float]] = []
+                # Long waveform tracks have millions of rows. Keep only the two numeric columns.
+                times, values = array("d"), array("d")
                 for cells in reader:
                     try:
-                        timestamp = float(cells[0])
+                        timestamp = float(cells[0]) if cells[0] else math.nan
                     except (ValueError, IndexError):
                         timestamp = math.nan
                     try:
                         value = float(cells[1])
                     except (ValueError, IndexError):
                         value = math.nan
-                    rows.append((timestamp, value))
-            if not rows:
+                    times.append(timestamp)
+                    values.append(value)
+            if not times:
                 raise ValueError(f"{record.record_id}: VitalDB CSV has no numeric samples")
-            times = np.asarray([row[0] for row in rows], dtype=np.float64)
-            values = np.asarray([row[1] for row in rows], dtype=np.float64)
+            times = np.asarray(times)
+            values = np.asarray(values)
             known = np.flatnonzero(np.isfinite(times))
             if len(known) < len(times):
                 # VitalDB waveform CSVs encode time using the start, interval and end.
@@ -124,6 +127,7 @@ class PPGAdapter(DatasetAdapter):
             time_diffs = np.diff(times)
             positive_diffs = time_diffs[np.isfinite(time_diffs) & (time_diffs > 0)]
             median_dt = float(np.median(positive_diffs)) if positive_diffs.size else 0.0
+            del time_diffs, positive_diffs, known
             fs = 1.0 / median_dt if median_dt > 0 else float(record.attributes.get("sampling_rate_hz") or 0)
             if fs <= 0:
                 raise ValueError(f"{record.record_id}: could not infer VitalDB sampling rate")
@@ -151,6 +155,8 @@ class PPGAdapter(DatasetAdapter):
                     | (valid_sample[1:] != valid_sample[:-1])
                 )
             boundaries = np.flatnonzero(break_before)
+            timestamp_jitter_s = float(np.std(positive_diffs - expected_dt)) if positive_diffs.size else 0.0
+            del finite_diffs, positive_diffs
             time_ranges = np.r_[0, boundaries, len(values)]
             segment_index = 0
             for range_start, range_end in itertools.pairwise(time_ranges):
@@ -163,7 +169,7 @@ class PPGAdapter(DatasetAdapter):
                     metrics["source_gap_fraction"] = source_gap_fraction
                     segment_offset_s = float(timestamps[range_start]) if range_start < len(timestamps) else 0.0
                     metrics["segment_start_s"] = segment_offset_s
-                    metrics["timestamp_jitter_s"] = float(np.std(positive_diffs - expected_dt)) if positive_diffs.size else 0.0
+                    metrics["timestamp_jitter_s"] = timestamp_jitter_s
                     entity_id = hashlib.sha256(f"{record.dataset_id}:{primary.file_id}:{params['processing_version']}:{channel}:{segment_index}".encode()).hexdigest()
                     entities.append(SilverEntity(
                         signal_id=entity_id, dataset_id=record.dataset_id, modality="ppg",

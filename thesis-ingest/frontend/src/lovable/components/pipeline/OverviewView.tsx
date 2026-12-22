@@ -1,3 +1,4 @@
+import "./OverviewView.css";
 import { ArrowRight, Database, Download, FileText, Layers3, Link2, RefreshCw, Waves } from "lucide-react";
 import { fmt, formatBytes, formatDate, type Overview, type PageId } from "@/lib/pipeline-types";
 import { MetricCard, StateBadge } from "./StatusBadge";
@@ -41,8 +42,8 @@ export function OverviewView({
     .slice(0, 12);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="overview flex h-full min-h-0 flex-col gap-2 overflow-hidden sm:gap-3">
+      <div className="overview-heading flex shrink-0 flex-col gap-2 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
         <div>
           <p className="font-mono text-xs font-medium uppercase tracking-wider text-primary">
             Multimodal Data Overview
@@ -61,7 +62,7 @@ export function OverviewView({
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
           >
             <Download className="size-3.5" />
-            Export CSV
+            <span className="max-sm:sr-only">Export CSV</span>
           </button>
           <button
             type="button"
@@ -69,7 +70,7 @@ export function OverviewView({
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
           >
             <Link2 className="size-3.5" />
-            {shareNotice || "Share"}
+            <span className="max-sm:sr-only">{shareNotice || "Share"}</span>
           </button>
           <button
             type="button"
@@ -78,12 +79,12 @@ export function OverviewView({
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Syncing…" : "Refresh"}
+            <span className="max-sm:sr-only">{refreshing ? "Syncing…" : "Refresh"}</span>
           </button>
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="overview-metrics grid shrink-0 grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4">
         <MetricCard
           icon={Database}
           label="Records Ingested"
@@ -91,6 +92,7 @@ export function OverviewView({
           foot={`${data.datasets.length} registered biomedical datasets`}
           accent="primary"
           progress={100}
+          compact
         />
         <MetricCard
           icon={FileText}
@@ -99,6 +101,7 @@ export function OverviewView({
           foot={`${formatBytes(totalBytes)} raw storage catalogued`}
           accent="bronze"
           progress={100}
+          compact
         />
         <MetricCard
           icon={Waves}
@@ -107,6 +110,7 @@ export function OverviewView({
           foot={`${silverPct}% of Bronze validated & normalized`}
           accent="silver"
           progress={silverPct}
+          compact
         />
         <MetricCard
           icon={Layers3}
@@ -115,11 +119,12 @@ export function OverviewView({
           foot={`${mlPct}% promoted to curated feature sets`}
           accent="gold"
           progress={mlPct}
+          compact
         />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-12">
-        <section className="overflow-hidden rounded-lg border border-border bg-card xl:col-span-7">
+      <div className="overview-tables grid min-h-0 flex-1 grid-rows-2 gap-2 md:grid-cols-12 md:grid-rows-1 xl:gap-4">
+        <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card md:col-span-7">
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <div>
               <h2 className="text-sm font-semibold text-foreground">Layer coverage</h2>
@@ -131,9 +136,9 @@ export function OverviewView({
               {filteredLineage.length} datasets
             </span>
           </div>
-          <div className="overflow-x-auto">
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2.5">Dataset</th>
                   <th className="px-4 py-2.5 text-right">Bronze</th>
@@ -182,7 +187,7 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="overflow-hidden rounded-lg border border-border bg-card xl:col-span-5">
+        <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card md:col-span-5">
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <div>
               <h2 className="text-sm font-semibold text-foreground">Recent ingestion</h2>
@@ -197,9 +202,9 @@ export function OverviewView({
               <ArrowRight className="size-3.5" />
             </button>
           </div>
-          <div className="overflow-x-auto">
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2.5">Dataset</th>
                   <th className="px-4 py-2.5">State</th>

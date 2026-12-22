@@ -63,6 +63,7 @@ case "$action" in
       exit 1
     }
     mkdir -p "$RUNTIME"
+    bash scripts/prepare_layers.sh
     echo "Starting local catalog and Airflow services..."
     "${AIRFLOW_COMPOSE[@]}" up -d --build
     echo "Starting OHIF viewer..."

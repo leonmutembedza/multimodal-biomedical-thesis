@@ -1,4 +1,6 @@
-# Airflow task graph refactor
+# Airflow task graph: original plan and current implementation
+
+> **Status (2026-12-15):** The task-graph refactor described below has been implemented in the repository. The “original proposal” sections preserve the design rationale and are not a list of remaining work. The current DAG definitions in `dags/multimodal_biomedical_pipeline.py` and callables in `src/thesis_ingest/workflows/airflow_tasks.py` are authoritative.
 
 ## Goal
 
@@ -6,7 +8,7 @@ Show the actual Bronze, Silver, and Gold work as callable Python tasks in Airflo
 
 Keep the three existing DAG IDs (`thesis_ingestion`, `thesis_silver`, `thesis_gold`) so Airflow run history, dashboard links, and existing triggers remain valid.
 
-## Proposed code boundaries
+## Original proposal: code boundaries
 
 - `src/thesis_ingest/services/`: stage-level application services, shared by Airflow and the CLI.
 - `src/thesis_ingest/processing/`: small, typed modality functions that perform one transform or validation step and return serializable artifact metadata.
@@ -15,7 +17,7 @@ Keep the three existing DAG IDs (`thesis_ingestion`, `thesis_silver`, `thesis_go
 
 Processing code should not import Airflow. This keeps it usable from the CLI and unit tests without an Airflow runtime.
 
-## Task graph shape
+## Original proposal: task graph shape
 
 ```mermaid
 flowchart LR
@@ -41,7 +43,7 @@ flowchart LR
 
 Within each stage, task dependencies are serial where a later step needs an earlier artifact. The record batches fan out through Airflow dynamic task mapping; a final reconciliation task runs after the mapped work. Batch descriptors and outputs are small references to durable files, not arrays or waveform data in XCom. Batch size, Airflow pools, and `max_active_tasks` bound local CPU and memory use.
 
-## Visible modality steps
+## Original proposal: visible modality steps
 
 Use modality-specific TaskGroups with dataset-specific source or processor callables:
 
@@ -57,13 +59,13 @@ Use modality-specific TaskGroups with dataset-specific source or processor calla
 
 For each modality, name task IDs after the operation (`decode_wfdb_batch`, `signal_quality_batch`, `audio_features_batch`, `image_model_input_batch`, etc.), not after the old CLI command. Branching skips modalities and datasets that are not selected for a run.
 
-## Serial and parallel execution
+## Original proposal: serial and parallel execution
 
 - **Local CPU:** Airflow runs bounded record batches with the configured local executor/workers. Dependencies between steps stay serial; independent batches run in parallel.
 - **Spark:** only the computational batch transforms delegate records to Spark. Dataset discovery, catalog transactions, manifest reconciliation, and final status remain in the Airflow driver task. Spark workers need the same Bronze/Silver/Gold paths. Avoid multiplying Airflow batch concurrency by Spark cores without an explicit resource cap.
 - Both modes call the same transformation functions and write the same versioned outputs. A processing mode changes execution placement, not data semantics.
 
-## Reliability and catalog behavior
+## Original proposal: reliability and catalog behavior
 
 - Use existing run IDs, versioned output paths, and idempotent repository methods.
 - Write files atomically and never modify Bronze inputs.
@@ -72,7 +74,7 @@ For each modality, name task IDs after the operation (`decode_wfdb_batch`, `sign
 - Keep DB connections inside task callables. Do not serialize connections, settings objects, record payloads, or raw samples through XCom.
 - Preserve source checksum and file verification behavior during the refactor.
 
-## Implementation sequence
+## Original implementation sequence (completed)
 
 1. Extract reusable ingestion, Silver, and Gold service entry points from `cli.py`; make CLI commands call these services.
 2. Split modality processors into pure, independently callable operations and define stable, serializable batch/result models.
@@ -81,7 +83,7 @@ For each modality, name task IDs after the operation (`decode_wfdb_batch`, `sign
 5. Update dashboard task-progress rendering to display the expanded task IDs and maintain processing-branch state.
 6. Update docs and CLI migration guidance, then validate DAG parsing, CLI compatibility, a small local run per modality, Airflow retries/finalization, and one Spark-backed processing batch.
 
-The change should be delivered in small checkpoints: extract shared functions first, then make one modality visible end-to-end in Silver/Gold, then apply the same graph pattern to the remaining modalities and Bronze.
+The sequence above records the intended rollout order. It is retained as project history; it should not be read as a statement that these extraction and DAG tasks remain undone.
 
 ## Implemented task graph
 
@@ -95,3 +97,7 @@ The task-level refactor is now in place. The DAG IDs remain `thesis_ingestion`, 
 - Local record work remains parallel inside the stage task via the service's worker implementation; Spark mode distributes the transform work to the configured cluster. Airflow task dependencies remain serial between discovery, transform, registration, and reconciliation. Ingestion dataset branches can run concurrently, bounded by DAG `max_active_tasks`.
 
 The record-level worker loop is still managed by the stage service rather than Airflow dynamic task mapping. This keeps Airflow metadata/XCom volume small while exposing the real layer boundaries and registration steps in the DAG. A future change can move bounded batches to dynamic mapping if per-batch Airflow visibility is needed.
+
+### Runtime verification boundary
+
+`thesis/ml-readiness-evidence.md` records successful local Airflow `dags test` executions for the BIDMC Silver and Gold DAGs. These exercise the DAG dependencies and task callables through Airflow's local test runner. They do not establish that a long-running scheduler, API-triggered run, retries under failure, or a deployed Spark cluster has been validated end to end; those remain separate evaluation items.

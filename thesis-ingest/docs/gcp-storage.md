@@ -66,7 +66,9 @@ Verify a small ingestion first, for example by triggering the BIDMC branch in `t
 gcloud storage ls gs://extraction_landing_zone/bronze/bidmc/
 ```
 
-Use Airflow's DAG UI as usual. The local SQLite catalog stores logical `bronze://...` URIs; those resolve against the configured Bronze root inside each process, so no host path is stored in the catalog. The `catalog.db` file remains on the host project filesystem and is shared with Airflow through the project bind mount; it is deliberately not stored in the GCS bucket.
+Use Airflow's DAG UI as usual. In the standard Compose setup, the project catalog runs in its own PostgreSQL container, separate from Airflow's metadata PostgreSQL database. The catalog is not stored in the GCS bucket. It stores logical `bronze://...`, `silver://...`, and `gold://...` URIs; each process resolves those URIs against its configured layer roots. No host-specific absolute path is written to the catalog.
+
+When the dashboard API runs on the Linux host, its `.env` must point `CATALOG_DSN` to the local Compose catalog port (normally `localhost:5434`) and its GCS layer roots to the host mount paths below. Airflow containers use the Compose service hostname `catalog-db` for the same catalog and see the bucket layer prefixes at `/data/bronze`, `/data/silver`, and `/data/gold`. The GCS overlay supplies those container paths; do not set the host's mount path as the container root.
 
 If the dashboard API runs directly on the host and needs to preview GCS-backed files, point its `.env` roots at the mounted host directories:
 
@@ -75,6 +77,8 @@ BRONZE_ROOT=/home/YOUR_LINUX_USER/gcs/extraction_landing_zone/bronze
 SILVER_ROOT=/home/YOUR_LINUX_USER/gcs/extraction_landing_zone/silver
 GOLD_ROOT=/home/YOUR_LINUX_USER/gcs/extraction_landing_zone/gold
 ```
+
+Keep the project catalog DSN configured as in the main README setup, adjusted for Linux Bash as needed. For the standard Compose catalog, that is the host-published PostgreSQL service on port `5434`; `docker-compose.gcs.yml` only changes the layer-file mounts and does not change the catalog backend. SQLite remains available for a standalone local catalog, but it is not the catalog used by the standard Compose stack.
 
 ## Notes
 

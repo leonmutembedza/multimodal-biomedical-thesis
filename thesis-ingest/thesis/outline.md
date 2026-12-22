@@ -4,13 +4,13 @@
 
 **Programme:** Biomedical Engineering, Medical Informatics, Silesian University of Technology
 
-> Draft structure only. Confirm the faculty template, mandatory sections, citation style, page limits, and assessment criteria with the current programme requirements and supervisor.
+> The editable [LaTeX draft](FinalProject-PU12%28EN%29-v20231221/FinalProject.tex) follows the eight chapters below. The subsections are a writing plan. The earlier [Markdown draft](draft.md) remains available for context. The supplied Z3-PU12 guidelines and English PU12 template informed the layout. Confirm the programme-specific requirements with the supervisor.
 
 ## Front matter
 
-- Title page — TODO: use the university template and verified student/supervisor details.
-- Abstract and keywords — TODO: write after evaluation results are available.
-- Contents, lists of figures/tables/abbreviations — generated at final formatting.
+- The title page uses the working title and specialisation above. TODO: confirm both registered titles, the project type, student and supervisor details, department, specialisation, campus and submission year. The template's specialisation differs from this outline. Keep personal identifiers out of the repository.
+- Polish and English abstracts and keywords are provisional. TODO: revise after approval of the research question, final protocol and measured results.
+- The contents and lists of figures and tables are generated. TODO: confirm whether an abbreviations list is required.
 
 ## 1. Introduction
 
@@ -91,7 +91,11 @@ The current working evidence record for this chapter is `thesis/ml-readiness-evi
 
 ## Decisions to confirm
 
-- TODO: official thesis template, required section names/order, citation style, language, length, title wording, assessment rubric, and submission format.
+The LaTeX draft uses an alphabetically ordered, numbered bibliography following the supplied example. The general guidelines allow an alphabetical or chronological reference list. The local template alone does not establish a faculty mandate for a particular bibliography style. The degree type is unconfirmed.
+
+OpenAI Codex assisted with drafting from existing project material, Polish wording, source verification, execution of selected software tests and LaTeX formatting on 2026-12-21. TODO: review the draft, confirm the applicable assistance disclosure and determine whether data availability, ethics, contribution, funding or conflict statements are required.
+
+- The repository now includes a supplied PU12 English template (`FinalProject-PU12(EN)-v20231221/` and `live.main.tex`) and `Z3-PU12 _THESIS FORMATTING GUIDELINES.docx`, discovered on 2026-12-21. These are working evidence for layout planning, not proof of current programme policy. TODO: compare their section order, title-page fields, language, citation style, length, assessment rubric and submission format with the supervisor's current instructions; retain only requirements confirmed as applicable.
 - TODO: final research question and evaluation acceptance criteria.
 - TODO: evaluation runs and datasets that can be used and reported under their licenses and access terms.
 

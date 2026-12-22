@@ -2,6 +2,8 @@
 
 Local-first ingestion and Bronze, Silver, and Gold processing for open multimodal biomedical datasets, with a local PostgreSQL metadata catalog.
 
+Use [Workbook projects](docs/pipeline-projects.md) to author Python or PySpark tasks, publish versioned Airflow DAGs, and inspect outputs. Read [shared deployment security](docs/projects-security.md) before granting other users access.
+
 ## Run the full local stack
 
 After creating `.env` from `.env.example`, start the local PostgreSQL catalog, Airflow, OHIF, API, and web dashboard together:
@@ -22,6 +24,8 @@ bash scripts/start_all.sh stop
 The script requires Docker Compose, `uv`, `curl`, a populated `.env` with `CATALOG_DB_PASSWORD`, and installed frontend dependencies (`cd frontend && npm install` once). For separate frontend development terminals, run the API with `uv run multimodal-pipeline-api` and Vite with `cd frontend && npm run dev`.
 
 The dashboard uses React, TypeScript and Vite for the frontend, with a small Python JSON API for the local PostgreSQL catalog and Airflow. Changes to TSX and CSS hot-reload in the browser without rebuilding Docker images. Set `CATALOG_DSN` and `AIRFLOW_PASSWORD` in `.env` as needed.
+
+The dashboard's AI/ML workspace covers Gold dataset exploration, isolated CPU experiments, model registration, and read-only experiment agents. See [AI/ML workspace setup and scope](docs/ai-ml.md) for worker and optional MLflow configuration.
 
 To open the dashboard from a phone or another computer on the same Wi-Fi, restart Vite and browse to `http://<computer-LAN-IP>:5173` (find the address with `hostname -I`). Vite listens on the computer's network interfaces and proxies API and OHIF DICOM requests to the loopback-only API. If Ubuntu's firewall is enabled, allow the frontend port with `sudo ufw allow 5173/tcp`; do not expose port 8000 for this setup.
 
@@ -71,7 +75,7 @@ uv run multimodal-biomedical-pipeline db ping
 
 The catalog runs in its own local PostgreSQL 16 Docker service, separate from Airflow's metadata database. The catalog is published only on `127.0.0.1:5434`; Airflow containers connect over the Compose network. Set a private `CATALOG_DB_PASSWORD` and matching `CATALOG_DSN` in `.env`. The catalog stores logical `bronze://dataset/relative/path` URIs, never absolute data paths.
 
-On Linux, Airflow runs as UID 50000. Create the dataset output directory with ownership for that container user before running Silver or Gold (for example, `sudo install -d -o 50000 -g 0 -m 0775 silver/bidmc`). Start the catalog and apply schema migrations with:
+On Linux, install the `acl` package for local bind mounts. The launcher runs `bash scripts/prepare_layers.sh` before Compose starts. Run it yourself before a direct Compose start. It grants the Airflow scheduler (UID 50000) access to host-owned Bronze, Silver and Gold roots and sets inherited permissions for the host user and scheduler. Existing subdirectories retain their own permissions. GCS FUSE uses the mount settings in the [storage guide](docs/gcp-storage.md). Start the catalog and apply schema migrations with:
 
 ```bash
 docker compose -f docker-compose.airflow.yml up -d catalog-db

@@ -1,0 +1,5 @@
+**
+!src/
+!src/thesis_ingest/
+!src/thesis_ingest/ml/
+!src/thesis_ingest/ml/worker.py

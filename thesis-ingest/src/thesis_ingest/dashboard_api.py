@@ -6,6 +6,7 @@ import csv
 import gzip
 import io
 import ipaddress
+from itertools import islice
 import json
 import logging
 import math
@@ -26,19 +27,20 @@ from uuid import UUID
 from thesis_ingest import workbook
 from thesis_ingest.catalog.db import CATALOG_ERRORS, connect
 from thesis_ingest.config import get_settings
+from thesis_ingest import dashboard_settings
 from thesis_ingest.storage import make_layer_storage, make_storage
 
 SOURCES = {"bidmc", "butppg", "vitaldb", "circor", "icbhi", "nih_cxr14"}
 PIPELINE_DAGS = {"ingestion": "thesis_ingestion", "silver": "thesis_silver", "gold": "thesis_gold"}
 logger = logging.getLogger(__name__)
-_token_lock = threading.Lock()
+_token_lock = threading.RLock()
 _airflow_token = ""
 _airflow_token_expiry = 0.0
 
 
 def airflow_api_root() -> str:
     """Return the Airflow host root, accepting either host or API-v2 URL."""
-    configured = get_settings().airflow_api_url.rstrip("/")
+    configured = dashboard_settings.airflow(get_settings()).airflow_api_url.rstrip("/")
     return configured.removesuffix("/api/v2")
 
 
@@ -51,9 +53,9 @@ def airflow_api_v2_url() -> str:
 def airflow_bearer_token() -> str:
     """Get and cache an Airflow 3 JWT until shortly before it expires."""
     global _airflow_token, _airflow_token_expiry
-    settings = get_settings()
+    settings = dashboard_settings.airflow(get_settings())
     if not settings.airflow_password:
-        raise RuntimeError("Set AIRFLOW_PASSWORD in .env to authenticate with Airflow.")
+        raise RuntimeError("Enter your Airflow password in Settings.")
     now = time.monotonic()
     with _token_lock:
         if _airflow_token and now < _airflow_token_expiry:
@@ -95,16 +97,19 @@ def _invalidate_airflow_token(token: str) -> None:
 def _airflow_json_request(url: str, data: bytes | None = None, method: str | None = None) -> Any:
     """Call the Airflow API, refreshing a cached token once after auth rejection."""
     for attempt in range(2):
-        token = airflow_bearer_token()
+        with _token_lock:
+            if not url.startswith(airflow_api_v2_url() + "/"):
+                raise RuntimeError("Airflow connection changed. Retry the request.")
+            token = airflow_bearer_token()
         request = Request(
             url,
             data=data,
             headers={
-                "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
             },
             method=method or ("POST" if data is not None else "GET"),
         )
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
         try:
             with urlopen(request, timeout=15) as response:
                 return json.loads(response.read())
@@ -120,7 +125,7 @@ def _airflow_json_request(url: str, data: bytes | None = None, method: str | Non
 
 
 def overview() -> dict[str, Any]:
-    settings = get_settings()
+    settings = dashboard_settings.airflow(get_settings())
     with connect(settings.catalog_dsn) as conn:
         if getattr(conn, "dialect", None) == "sqlite":
             # SQLite has no LATERAL join. Rank runs first, then join the latest
@@ -198,8 +203,8 @@ def overview() -> dict[str, Any]:
             """SELECT d.dataset_id,
                       (SELECT count(*) FROM catalog.record r WHERE r.dataset_id=d.dataset_id AND substr(r.source_record_id,1,1)<>'_') bronze,
                       (SELECT count(DISTINCT s.recording_id) FROM catalog.silver_entities s WHERE s.dataset_id=d.dataset_id AND s.qc_status<>'fail') silver,
-                      (SELECT count(DISTINCT g.source_record_id) FROM catalog.gold_artifact g WHERE g.dataset_id=d.dataset_id) gold,
-                      (SELECT count(DISTINCT m.source_record_id) FROM catalog.v_ml_ready_records m WHERE m.dataset_id=d.dataset_id) ml_ready
+                      (SELECT count(DISTINCT g.source_record_id) FROM catalog.gold_artifact g WHERE g.dataset_id=d.dataset_id AND g.source_record_id<>'_metadata') gold,
+                      (SELECT count(DISTINCT m.source_record_id) FROM catalog.v_ml_ready_records m WHERE m.dataset_id=d.dataset_id AND m.source_record_id<>'_metadata') ml_ready
                FROM catalog.dataset d ORDER BY d.dataset_id"""
         ).fetchall()
         quality_view = conn.execute("SELECT to_regclass('catalog.v_quality_summary')").fetchone()[0]
@@ -226,7 +231,7 @@ def overview() -> dict[str, Any]:
         "failures": [dict(zip(("dataset","url","error","failed_at"), [*r[:3], iso(r[3])])) for r in failures],
         "files": [dict(zip(("dataset","record","subject","role","uri","bytes","sha256","format","sampling_rate","duration"), r)) for r in files],
         "lineage": [dict(zip(("dataset","bronze","silver","gold","ml_ready"), r)) for r in lineage],
-        "config": {"catalog_configured": bool(settings.catalog_dsn), "bronze_root": str(settings.bronze_root),
+        "config": {**dashboard_settings.pipeline_defaults(), "catalog_configured": bool(settings.catalog_dsn), "bronze_root": str(settings.bronze_root),
                    "airflow_api_url": settings.airflow_api_url, "airflow_auth_configured": bool(settings.airflow_password)},
     }
 
@@ -379,7 +384,6 @@ def layer_records(layer: str, dataset_id: str, limit: int = 100, offset: int = 0
         raise ValueError("Layer must be silver or gold")
     settings = get_settings()
     limit, offset = min(max(limit, 1), 250), max(offset, 0)
-    table = "silver_record" if layer == "silver" else "gold_artifact"
     with connect(settings.catalog_dsn) as conn:
         dataset = conn.execute("SELECT name,modality::text FROM catalog.dataset WHERE dataset_id=%s", (dataset_id,)).fetchone()
         if not dataset:
@@ -439,43 +443,28 @@ def layer_records(layer: str, dataset_id: str, limit: int = 100, offset: int = 0
                 })
             return {"dataset": {"id": dataset_id, "name": dataset[0], "modality": dataset[1]},
                     "total": count, "records": records}
-        count = conn.execute(f"SELECT count(*) FROM catalog.{table} WHERE dataset_id=%s AND source_record_id ILIKE %s", (dataset_id, f"%{search}%")).fetchone()[0]
-        if layer == "silver":
-            rows = conn.execute(
-                """SELECT sr.source_record_id,s.source_subject_id,sr.silver_uri,sr.processing_version,sr.metadata,
-                          (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
-                           WHERE r.dataset_id=sr.dataset_id AND r.source_record_id=sr.source_record_id
-                           ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri,
-                          (SELECT g.gold_uri FROM catalog.gold_artifact g WHERE g.dataset_id=sr.dataset_id AND g.source_record_id=sr.source_record_id ORDER BY g.feature_version DESC LIMIT 1) gold_uri,
-                          (SELECT g.feature_schema FROM catalog.gold_artifact g WHERE g.dataset_id=sr.dataset_id AND g.source_record_id=sr.source_record_id ORDER BY g.feature_version DESC LIMIT 1) gold_schema
-                   FROM catalog.silver_record sr LEFT JOIN catalog.subject s ON s.subject_pk=sr.subject_pk
-                   WHERE sr.dataset_id=%s AND sr.status='complete' AND sr.source_record_id ILIKE %s
-                   ORDER BY sr.source_record_id,sr.processing_version DESC LIMIT %s OFFSET %s""",
-                (dataset_id, f"%{search}%", limit, offset),
-            ).fetchall()
-            records = []
-            for r in rows:
-                schema = r[7] if isinstance(r[7], dict) else {}
-                model_image = schema.get("model_image_path")
-                records.append({"id": r[0], "subject": r[1], "silver_uri": r[2], "version": r[3], "metadata": r[4], "bronze_uri": r[5], "gold_uri": r[6], "gold_image_uri": f"gold://{dataset_id}/{model_image}" if model_image else None, "feature_schema": schema})
-        else:
-            rows = conn.execute(
-                """SELECT g.source_record_id,s.source_subject_id,g.silver_uri,g.gold_uri,g.feature_version,g.feature_schema,g.labels,
-                          (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
-                           WHERE r.dataset_id=g.dataset_id AND r.source_record_id=g.source_record_id
-                           ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri
-                   FROM catalog.gold_artifact g LEFT JOIN catalog.silver_record sr
-                     ON sr.dataset_id=g.dataset_id AND sr.source_record_id=g.source_record_id AND sr.processing_version=g.feature_version
-                   LEFT JOIN catalog.subject s ON s.subject_pk=sr.subject_pk
-                   WHERE g.dataset_id=%s AND g.source_record_id ILIKE %s
-                   ORDER BY g.source_record_id,g.feature_version DESC LIMIT %s OFFSET %s""",
-                (dataset_id, f"%{search}%", limit, offset),
-            ).fetchall()
-            records = []
-            for r in rows:
-                schema = r[5] if isinstance(r[5], dict) else {}
-                model_image = schema.get("model_image_path")
-                records.append({"id": r[0], "subject": r[1], "silver_uri": r[2], "gold_uri": r[3], "version": r[4], "feature_schema": schema, "labels": r[6], "bronze_uri": r[7], "gold_image_uri": f"gold://{dataset_id}/{model_image}" if model_image else None})
+        count = conn.execute(
+            "SELECT count(DISTINCT source_record_id) FROM catalog.gold_artifact WHERE dataset_id=%s AND source_record_id ILIKE %s AND source_record_id<>'_metadata'",
+            (dataset_id, f"%{search}%"),
+        ).fetchone()[0]
+        rows = conn.execute(
+            """SELECT g.source_record_id,s.source_subject_id,g.silver_uri,g.gold_uri,g.feature_version,g.feature_schema,g.labels,g.split,
+                      (SELECT f.storage_uri FROM catalog.raw_file f JOIN catalog.record r ON r.record_pk=f.record_pk
+                       WHERE r.dataset_id=g.dataset_id AND r.source_record_id=g.source_record_id
+                       ORDER BY CASE WHEN f.file_role IN ('image','audio','waveform','ppg_waveform') THEN 0 ELSE 1 END,f.file_role LIMIT 1) bronze_uri
+               FROM (SELECT *, row_number() OVER (PARTITION BY source_record_id ORDER BY created_at DESC, gold_pk DESC) AS ranking
+                     FROM catalog.gold_artifact WHERE dataset_id=%s AND source_record_id ILIKE %s AND source_record_id<>'_metadata') g LEFT JOIN catalog.silver_record sr
+                 ON sr.dataset_id=g.dataset_id AND sr.source_record_id=g.source_record_id AND sr.processing_version=g.feature_version
+               LEFT JOIN catalog.subject s ON s.subject_pk=sr.subject_pk
+               WHERE g.ranking=1
+               ORDER BY g.source_record_id,g.feature_version DESC LIMIT %s OFFSET %s""",
+            (dataset_id, f"%{search}%", limit, offset),
+        ).fetchall()
+        records = []
+        for r in rows:
+            schema = r[5] if isinstance(r[5], dict) else {}
+            model_image = schema.get("model_image_path")
+            records.append({"id": r[0], "subject": r[1], "silver_uri": r[2], "gold_uri": r[3], "version": r[4], "feature_schema": schema, "labels": r[6], "split": r[7], "bronze_uri": r[8], "gold_image_uri": f"gold://{dataset_id}/{model_image}" if model_image else None})
     return {"dataset":{"id":dataset_id,"name":dataset[0],"modality":dataset[1]},"total":count,"records":records}
 
 
@@ -516,11 +505,11 @@ def layer_file_path(layer: str, dataset_id: str, uri: str) -> Path:
     return path
 
 
-def layer_signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
+def layer_signal_preview(dataset_id: str, record_id: str, segment: int = 0) -> dict[str, Any]:
     with connect(get_settings().catalog_dsn) as conn:
         row = conn.execute(
             """SELECT processing_version,run_id,fs_silver,channel_name FROM catalog.silver_entities
-               WHERE dataset_id=%s AND recording_id=%s AND modality IN ('ppg','audio')
+               WHERE dataset_id=%s AND recording_id=%s AND modality IN ('ppg','audio') AND qc_status<>'fail'
                ORDER BY processed_at DESC LIMIT 1""",
             (dataset_id, record_id),
         ).fetchone()
@@ -538,13 +527,44 @@ def layer_signal_preview(dataset_id: str, record_id: str) -> dict[str, Any]:
     )
     if table.num_rows == 0:
         raise ValueError("No Silver signal rows were found for this recording")
-    item = table.slice(0, 1).to_pylist()[0]
-    values = item.get("signal") or []
-    fs = float(item.get("fs_silver") or row[2] or 1.0)
-    channel = str(item.get("channel_name") or row[3] or "signal")
-    stride = max(1, math.ceil(len(values) / 2000))
-    samples = [{"t": index * stride / fs, channel: float(value)} for index, value in enumerate(values[::stride])]
-    return {"format": "parquet", "sampling_rate": fs, "channels": [channel], "samples": samples}
+    if not 0 <= segment < table.num_rows:
+        raise ValueError("Invalid signal segment")
+    values = table["signal"][segment].values
+    fs = float(table["fs_silver"][segment].as_py() or row[2] or 1.0)
+    channel = table["channel_name"][segment].as_py() or row[3] or "signal"
+    # Preserve consecutive samples so long tracks do not alias into a false waveform.
+    samples = [{"t": i / fs, channel: value} for i, value in enumerate(values.slice(0, 2000).to_pylist())]
+    return {"format": "parquet", "sampling_rate": fs, "channels": [channel], "samples": samples,
+            "segments": table.num_rows, "total": len(values)}
+
+
+def gold_feature_preview(dataset_id: str, uri: str, segment: int = 0) -> dict[str, Any]:
+    with connect(get_settings().catalog_dsn) as conn:
+        row = conn.execute("SELECT feature_schema FROM catalog.gold_artifact WHERE dataset_id=%s AND gold_uri=%s",
+                           (dataset_id, uri)).fetchone()
+    if not row:
+        raise ValueError("Unknown Gold artifact")
+    schema = row[0] or {}
+    files = schema.get("signal_feature_artifacts") or {}
+    names = sorted(files, key=lambda key: (len(key), key)) or ["features"]
+    if not 0 <= segment < len(names):
+        raise ValueError("Invalid feature segment")
+    if files:
+        relative = files[names[segment]]
+        storage = make_layer_storage(get_settings(), "gold")
+        path = storage.resolve(storage.uri(dataset_id, relative)).resolve(strict=True)
+        if not storage.contains_dataset(path, dataset_id):
+            raise ValueError("Invalid feature path")
+    else:
+        path = layer_file_path("gold", dataset_id, uri)
+    if path.suffix.lower() != ".csv":
+        raise ValueError("This artifact has no CSV features")
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.reader(handle)
+        columns = next(reader, [])
+        rows = list(islice(reader, 51))
+    return {"columns": columns, "rows": rows[:50], "more": len(rows) > 50,
+            "segments": len(names), "name": names[segment]}
 
 
 def _catalog_file_path(dataset_id: str, uri: str) -> tuple[Path, str, str]:
@@ -985,8 +1005,79 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
+    def _send_run_artifact(self, path: Path) -> None:
+        content_type = {".json": "application/json", ".joblib": "application/octet-stream",
+                        ".csv": "text/csv; charset=utf-8", ".txt": "text/plain; charset=utf-8"}.get(
+                            path.suffix.lower(), "application/octet-stream")
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            with path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+    def _project_request(self, method, path):
+        from thesis_ingest.projects.api import dispatch
+
+        shared = os.getenv("PIPELINE_SHARED") == "1"
+        if not shared and path.startswith(("/api/projects", "/api/workbook", "/api/settings")):
+            peer = self.headers.get("X-Dashboard-Peer", "127.0.0.1")
+            if peer not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+                self._send(403, {"error": "Code editing requires a local connection"})
+                return True
+        if (shared or path != "/api/settings") and path != "/api/projects" and not path.startswith("/api/projects/"):
+            if shared and path != "/api/health":
+                self._send(403, {"error": "Only project routes are enabled in shared mode"})
+                return True
+            return False
+        try:
+            if not shared and not workbook.api_is_loopback():
+                raise PermissionError("Trusted projects require a loopback API")
+            body = {}
+            if method == "POST":
+                if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    raise ValueError("Expected application/json")
+                origin = self.headers.get("Origin")
+                if origin and not shared and origin not in {
+                    "http://localhost:5173", "http://127.0.0.1:5173",
+                    "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+                }:
+                    raise PermissionError("Untrusted project origin")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 2_000_000:
+                    raise ValueError("Invalid project request size")
+                body = json.loads(self.rfile.read(length))
+            if path == "/api/settings":
+                with _token_lock:
+                    if method == "POST":
+                        dashboard_settings.save(body)
+                        _invalidate_airflow_token(_airflow_token)
+                    result = dashboard_settings.public_settings()
+                self._send(200, result)
+            else:
+                self._send(200, dispatch(method, path, body, self.headers))
+        except PermissionError as exc:
+            self._send(403, {"error": str(exc)})
+        except FileNotFoundError:
+            self._send(404, {"error": "Project file unavailable"})
+        except (ValueError, RecursionError) as exc:
+            self._send(400, {"error": str(exc)})
+        except (*CATALOG_ERRORS, RuntimeError, OSError) as exc:
+            logger.exception("Project request failed")
+            self._send(503, {"error": "Project service unavailable" if shared else str(exc)})
+        return True
+
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
+        if self._project_request("GET", parsed.path):
+            return
         query = parse_qs(parsed.query)
         if parsed.path.startswith("/dicom-web/") or parsed.path == "/dicom-web":
             try:
@@ -994,6 +1085,28 @@ class Handler(BaseHTTPRequestHandler):
             except (*CATALOG_ERRORS, OSError, ValueError) as exc:
                 logger.exception("Local DICOMweb image request failed")
                 self._send_dicomweb(500, {"error": str(exc)})
+        elif parsed.path.startswith("/api/ml/"):
+            try:
+                from thesis_ingest import ml
+                handle = ml.handle
+                route = parsed.path.removeprefix("/api/ml/")
+                if route == "agents" or route.startswith("agents/"):
+                    from thesis_ingest.ml.agents import handle as handle_agents
+                    self._send(200, handle_agents("GET", route, {k: v[0] for k, v in query.items()}, ml.ROOT))
+                elif route.startswith("runs/") and "/files/" in route:
+                    run_id, filename = route.removeprefix("runs/").split("/files/", 1)
+                    from thesis_ingest.ml import _run_path, _safe_artifact
+                    artifact = _safe_artifact(_run_path(unquote(run_id)), unquote(filename))
+                    self._send_run_artifact(artifact)
+                else:
+                    self._send(200, handle("GET", route, {k: v[0] for k, v in query.items()}))
+            except (ValueError, KeyError) as exc:
+                self._send(400, {"error": str(exc)})
+            except FileNotFoundError as exc:
+                self._send(404, {"error": str(exc)})
+            except (*CATALOG_ERRORS, RuntimeError, OSError) as exc:
+                logger.exception("AI/ML read failed")
+                self._send(503, {"error": str(exc)})
         elif parsed.path == "/api/health":
             self._send(200, {"ok": True})
         elif parsed.path == "/api/airflow/dags":
@@ -1092,9 +1205,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"error": f"Layer artifact is unavailable: {exc}"})
             except ValueError as exc:
                 self._send(400, {"error": str(exc)})
-        elif parsed.path == "/api/preview/layer-signal":
+        elif parsed.path in {"/api/preview/layer-signal", "/api/preview/features"}:
             try:
-                self._send(200, layer_signal_preview(query.get("dataset", [""])[0], query.get("record", [""])[0]))
+                dataset = query.get("dataset", [""])[0]
+                segment = int(query.get("segment", ["0"])[0])
+                if parsed.path.endswith("/features"):
+                    self._send(200, gold_feature_preview(dataset, query.get("uri", [""])[0], segment))
+                else:
+                    self._send(200, layer_signal_preview(dataset, query.get("record", [""])[0], segment))
             except (*CATALOG_ERRORS, OSError) as exc:
                 self._send(503, {"error": str(exc)})
             except (RuntimeError, ImportError) as exc:
@@ -1126,8 +1244,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if self._project_request("POST", path):
+            return
         workbook_create = path == "/api/workbook/dags"
         workbook_action = re.fullmatch(r"/api/workbook/dags/([^/]+)/(validate|publish)", path)
+        if path.startswith("/api/ml/"):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 2_000_000:
+                    raise ValueError("Invalid AI/ML request size")
+                from thesis_ingest import ml
+                handle = ml.handle
+                route = path.removeprefix("/api/ml/")
+                if route.startswith(("models/", "deployments/")):
+                    peer = self.headers.get("X-Dashboard-Peer", self.client_address[0])
+                    if not workbook.api_is_loopback() or peer not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+                        raise PermissionError("Model actions require a local connection")
+                    if self.headers.get_content_type() != "application/json":
+                        raise ValueError("Send model requests as application/json")
+                    if self.headers.get("Origin") not in {None, "http://localhost:5173", "http://127.0.0.1:5173",
+                                                          "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}:
+                        raise PermissionError("Untrusted dashboard origin")
+                body = json.loads(self.rfile.read(length))
+                if route == "agents" or route.startswith("agents/"):
+                    from thesis_ingest.ml.agents import handle as handle_agents
+                    result = handle_agents("POST", route, body, ml.ROOT)
+                else:
+                    result = handle("POST", route, body)
+                self._send(201, result)
+            except PermissionError as exc:
+                self._send(403, {"error": str(exc)})
+            except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                self._send(400, {"error": str(exc)})
+            except FileNotFoundError as exc:
+                self._send(404, {"error": str(exc)})
+            except (*CATALOG_ERRORS, RuntimeError, OSError) as exc:
+                logger.exception("AI/ML operation failed")
+                self._send(503, {"error": str(exc)})
+            return
         if path not in {"/api/airflow/runs", "/api/silver/runs", "/api/workbook/files", "/api/workbook/validate", "/api/workbook/publish"} and not workbook_create and not workbook_action:
             self._send(404, {"error": "Not found"})
             return
@@ -1187,6 +1341,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:
         path = urlsplit(self.path).path
+        if self._project_request("PUT", path):
+            return
         match = re.fullmatch(r"/api/workbook/dags/([^/]+)", path)
         if not match:
             self._send(404, {"error": "Not found"})
@@ -1210,7 +1366,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", self._cors_origin())
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type, Range")
+        self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type, Range, Authorization")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 

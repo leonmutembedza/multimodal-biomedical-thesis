@@ -79,6 +79,7 @@ export function MetricCard({
   foot,
   accent = "primary",
   progress,
+  compact = false,
 }: {
   icon: LucideIcon;
   label: string;
@@ -86,6 +87,7 @@ export function MetricCard({
   foot: string;
   accent?: "primary" | "bronze" | "silver" | "gold" | "failed";
   progress?: number;
+  compact?: boolean;
 }) {
   const iconTone =
     accent === "bronze"
@@ -110,23 +112,23 @@ export function MetricCard({
             : "bg-primary";
 
   return (
-    <div className="flex flex-col justify-between rounded-lg border border-border bg-card p-4">
+    <div className={`flex flex-col justify-between rounded-lg border border-border bg-card ${compact ? "p-2 sm:p-3" : "p-4"}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           {label}
         </span>
-        <span className={`flex size-7 items-center justify-center rounded-md ${iconTone}`}>
+        <span className={`flex items-center justify-center rounded-md ${compact ? "size-6" : "size-7"} ${iconTone}`}>
           <Icon className="size-3.5" />
         </span>
       </div>
-      <div className="mt-3">
-        <div className="tabular-nums text-2xl font-semibold tracking-tight text-foreground">
+      <div className={compact ? "mt-1 sm:mt-2" : "mt-3"}>
+        <div className={`tabular-nums font-semibold tracking-tight text-foreground ${compact ? "text-lg sm:text-xl" : "text-2xl"}`}>
           {value}
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">{foot}</p>
+        <p className={compact ? "mt-0.5 line-clamp-2 text-[10px] leading-tight text-muted-foreground sm:text-[11px]" : "mt-1 text-xs text-muted-foreground"}>{foot}</p>
       </div>
       {typeof progress === "number" && (
-        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div className={`${compact ? "mt-2" : "mt-3"} h-1.5 w-full overflow-hidden rounded-full bg-muted`}>
           <div
             className={`h-full rounded-full transition-all ${barTone}`}
             style={{ width: `${Math.max(0, Math.min(100, progress))}%` }}

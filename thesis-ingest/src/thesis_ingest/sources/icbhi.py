@@ -14,6 +14,7 @@ from thesis_ingest.core.hashing import sha256
 from thesis_ingest.core.models import DatasetInfo, FilePlan, RecordPlan
 from thesis_ingest.sources.base import IngestContext, Source
 from thesis_ingest.sources.util import read_wav_header
+from thesis_ingest.storage.local import restore_output_acl
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ class ICBHISource(Source):
                 shutil.copyfileobj(source, target, length=1024 * 1024)
                 target.flush()
                 os.fsync(target.fileno())
+            restore_output_acl(Path(temp_name))
             os.replace(temp_name, destination)
         except BaseException:
             try:

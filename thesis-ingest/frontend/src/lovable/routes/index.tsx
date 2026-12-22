@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Bell,
+  Bot,
+  Boxes,
+  FlaskConical,
+  SquareTerminal,
   ChevronDown,
+  Waves,
   Clock,
   Database,
   Download,
@@ -21,7 +26,6 @@ import {
   Settings2,
   ShieldCheck,
   Sun,
-  Waves,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -39,18 +43,27 @@ import { PipelinesView } from "@/components/pipeline/PipelinesView";
 import { BronzeCatalogView } from "@/components/pipeline/BronzeCatalogView";
 import { MedallionLayerView } from "@/components/pipeline/MedallionLayerView";
 import { CommandPalette, type QuickAction } from "@/components/pipeline/CommandPalette";
+import { SettingsView } from "@/components/pipeline/SettingsView";
 import { WorkbookView } from "@/components/pipeline/WorkbookView";
+
+const Playground = lazy(() => import("@/components/pipeline/Playground").then(m => ({ default: m.Playground })));
+const Agents = lazy(() => import("@/components/pipeline/Agents").then(m => ({ default: m.Agents })));
+const Experiments = lazy(() => import("@/components/pipeline/Experiments").then(m => ({ default: m.Experiments })));
+const Models = lazy(() => import("@/components/pipeline/Models").then(m => ({ default: m.Models })));
+
+const mlPages: [string, PageId, LucideIcon][] = [
+  ["Playground", "Playground", SquareTerminal],
+  ["Agents", "Agents", Bot],
+  ["Experiments", "Experiments", FlaskConical],
+  ["Models", "Models", Boxes],
+];
 
 const NAV_GROUPS: {
   title: string;
-  Icon: LucideIcon;
-  defaultPage: PageId;
   items: [string, PageId, LucideIcon][];
 }[] = [
   {
     title: "Pipelines",
-    Icon: Activity,
-    defaultPage: "Running pipelines",
     items: [
       ["Running pipelines", "Running pipelines", Activity],
       ["Trigger ingestion", "Trigger ingestion", Play],
@@ -61,14 +74,10 @@ const NAV_GROUPS: {
   },
   {
     title: "Bronze Layer",
-    Icon: Database,
-    defaultPage: "Bronze Layer",
     items: [["Dataset catalog", "Bronze Layer", Database]],
   },
   {
     title: "Silver Layer",
-    Icon: Waves,
-    defaultPage: "Silver catalog",
     items: [
       ["Dataset catalog", "Silver catalog", Database],
       ["Processing runs", "Silver processing runs", Activity],
@@ -77,8 +86,6 @@ const NAV_GROUPS: {
   },
   {
     title: "Gold Layer",
-    Icon: Layers3,
-    defaultPage: "Gold catalog",
     items: [
       ["Dataset catalog", "Gold catalog", Database],
       ["Processing runs", "Gold processing runs", Layers3],
@@ -86,6 +93,7 @@ const NAV_GROUPS: {
       ["Dataset lineage", "Gold lineage", Network],
     ],
   },
+  { title: "AI/ML", items: mlPages },
 ];
 
 export default function LovableDashboard() {
@@ -98,7 +106,22 @@ export default function LovableDashboard() {
   const [apiError, setApiError] = useState("");
   const [airflowError, setAirflowError] = useState("");
   const [page, setPage] = useState<PageId>("Overview");
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [mlRun, setMlRun] = useState("");
+  useEffect(() => {
+    if (page !== "Experiments") setMlRun("");
+  }, [page]);
+  const isMl = mlPages.some(([, id]) => id === page);
+  const [workbookOpened, setWorkbookOpened] = useState(false);
+  useEffect(() => {
+    if (page === "Workbook") setWorkbookOpened(true);
+  }, [page]);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ Pipelines: true, "AI/ML": true });
+  useEffect(() => {
+    const group = NAV_GROUPS.find(({ items }) => items.some(([, target]) => target === page));
+    if (group) setExpanded(prev => ({ ...prev, [group.title]: true }));
+  }, [page]);
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => setCollapsed(localStorage.getItem("sidebar-collapsed") === "true"), []);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selected, setSelected] = useState("");
   const [query, setQuery] = useState("");
@@ -184,7 +207,10 @@ export default function LovableDashboard() {
         throw new Error(body?.error || "Airflow API is unavailable.");
       }
       const j = await r.json();
-      setAirflowRuns(j.dag_runs || []);
+      // Airflow can return null configuration for runs without parameters.
+      setAirflowRuns((j.dag_runs ?? []).map((run: AirflowRun) => ({
+        ...run, conf: run.conf ?? {},
+      })));
       setAirflowError("");
     } catch (error) {
       setAirflowRuns([]);
@@ -346,8 +372,12 @@ export default function LovableDashboard() {
   const activeRunCount = airflowRuns.filter((r) => ["queued", "running"].includes(r.state.toLowerCase())).length;
 
   const quickActions: QuickAction[] = [
+    ...mlPages.map(([label, target, Icon]) => ({
+      group: "Navigate", label, hint: "AI/ML", Icon,
+      run: () => { setPage(target); },
+    })),
     { group: "Navigate", label: "Overview", hint: "Ingestion totals and layer coverage", Icon: LayoutDashboard, run: () => setPage("Overview") },
-    { group: "Navigate", label: "Workbook", hint: "Edit and publish Airflow DAGs", Icon: FileCode2, run: () => setPage("Workbook") },
+    { group: "Navigate", label: "Workbook", hint: "Edit projects and Airflow DAGs", Icon: FileCode2, run: () => setPage("Workbook") },
     { group: "Navigate", label: "Running pipelines", hint: "Monitor active Airflow DAG runs", Icon: Activity, run: () => setPage("Running pipelines") },
     { group: "Navigate", label: "Trigger ingestion", hint: "Launch Bronze, Silver, or Gold DAG", Icon: Play, run: () => setPage("Trigger ingestion") },
     { group: "Navigate", label: "Bronze Layer", hint: "Browse raw records and previews", Icon: Database, run: () => setPage("Bronze Layer") },
@@ -367,9 +397,9 @@ export default function LovableDashboard() {
   };
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
+    <div className={`flex bg-background text-foreground ${page === "Overview" || page === "Agents" || isPipelinePage ? "h-dvh overflow-hidden" : "min-h-screen"}` }>
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-transform lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-transform lg:static lg:translate-x-0 ${collapsed ? "lg:hidden" : ""} ${
           mobileNavOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -412,60 +442,34 @@ export default function LovableDashboard() {
             <FileCode2 className="size-4"/><span>Workbook</span>
           </button>
 
-          {NAV_GROUPS.map(({ title, Icon, defaultPage, items }) => {
+          {NAV_GROUPS.map(({ title, items }, index) => {
             const isOpen = Boolean(expanded[title]);
             const hasActive = items.some(([, target]) => target === page);
             return (
-              <div key={title} className="pt-1">
-                <div
-                  className={`flex items-center justify-between rounded-md transition-colors ${
-                    hasActive ? "bg-sidebar-accent/70 text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/50"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigate(defaultPage);
-                      setExpanded({ [title]: true });
-                    }}
-                    className="flex flex-1 items-center gap-2.5 px-2.5 py-2 text-left text-sm font-medium"
-                  >
-                    <Icon className="size-4" />
-                    <span className="flex-1">{title}</span>
-                    {title === "Pipelines" && activeRunCount > 0 && (
-                      <span className="rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
-                        {activeRunCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                      onClick={() => setExpanded((prev) => (prev[title] ? {} : { [title]: true }))}
-                    aria-label={`Toggle ${title}`}
-                    className="p-2 text-muted-foreground hover:text-foreground"
-                  >
-                    <ChevronDown className={`size-3.5 transition-transform ${isOpen ? "rotate-180" : ""}`} />
-                  </button>
+              <div key={title} className="pt-3">
+                <button type="button" aria-expanded={isOpen} aria-controls={`nav-group-${index}`}
+                  onClick={() => setExpanded(prev => ({ ...prev, [title]: !prev[title] }))}
+                  className={`group flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${hasActive ? "text-primary" : "text-muted-foreground"}`}>
+                  {title}
+                  <ChevronDown aria-hidden="true" className={`size-3.5 transition-all motion-reduce:transition-none ${isOpen ? "lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-visible:opacity-100" : "-rotate-90"}`} />
+                  {title === "Pipelines" && activeRunCount > 0 && (
+                    <span className="ml-auto rounded-full bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                      {activeRunCount}
+                    </span>
+                  )}
+                </button>
+                <div id={`nav-group-${index}`} hidden={!isOpen}>
+                  {items.map(([label, target, ItemIcon]) => (
+                    <button key={target} type="button" onClick={() => navigate(target)}
+                      aria-current={page === target ? "page" : undefined}
+                      className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors ${page === target
+                        ? "bg-primary/10 font-medium text-primary"
+                        : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"}`}>
+                      <ItemIcon className="size-4 shrink-0" />
+                      {label}
+                    </button>
+                  ))}
                 </div>
-                {isOpen && (
-                  <div className="mt-1 space-y-0.5 border-l border-sidebar-border pl-3 ml-4">
-                    {items.map(([label, target, ItemIcon]) => (
-                      <button
-                        key={target}
-                        type="button"
-                        onClick={() => navigate(target)}
-                        className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                          page === target
-                            ? "bg-primary/10 text-primary"
-                            : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
-                        }`}
-                      >
-                        <ItemIcon className="size-3.5" />
-                        <span>{label}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
             );
           })}
@@ -495,7 +499,7 @@ export default function LovableDashboard() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-background/95 px-4 backdrop-blur sm:px-6">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-background/95 px-4 backdrop-blur sm:px-6">
           <div className="flex items-center gap-2.5 text-sm">
             <button
               type="button"
@@ -503,6 +507,14 @@ export default function LovableDashboard() {
               className="rounded-md p-1.5 text-muted-foreground hover:bg-muted lg:hidden"
               aria-label="Open navigation"
             >
+              <Menu className="size-4" />
+            </button>
+            <button type="button" className="hidden rounded-md p-1.5 text-muted-foreground hover:bg-muted lg:inline-flex"
+              aria-expanded={!collapsed} title={collapsed ? "Expand navigation" : "Collapse navigation"}
+              onClick={() => {
+                setCollapsed(!collapsed);
+                localStorage.setItem("sidebar-collapsed", String(!collapsed));
+              }}>
               <Menu className="size-4" />
             </button>
             <span className="hidden text-muted-foreground sm:inline">Workspace</span>
@@ -571,8 +583,17 @@ export default function LovableDashboard() {
           </div>
         </header>
 
-        <main className={page === "Workbook" ? "min-h-0 w-full flex-1 p-0" : "mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6"}>
-          {page === "Workbook" ? <WorkbookView /> : !data ? (
+        <main className={page === "Workbook" ? "min-h-0 w-full flex-1 p-0" : page === "Playground" ? "min-w-0 w-full flex-1 p-4 sm:p-6" : page === "Agents" ? "min-h-0 flex-1 overflow-hidden" : isPipelinePage ? "mx-auto min-h-0 w-full max-w-7xl flex-1 overflow-auto p-3 sm:p-4 xl:p-6" : page === "Overview" ? "mx-auto min-h-0 w-full max-w-7xl flex-1 overflow-hidden p-3 sm:p-4 xl:p-6" : "mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6"}>
+          {workbookOpened && <div hidden={page !== "Workbook"}><WorkbookView /></div>}
+          {page === "Settings" && <SettingsView onSaved={() => void refresh(true)} />}
+          {page === "Workbook" || (page === "Settings" && !data) ? null : isMl ? (
+            <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Opening {page}…</div>}>
+              {page === "Playground" && <Playground onRun={id => { setMlRun(id); navigate("Experiments"); }} />}
+              {page === "Agents" && <Agents />}
+              {page === "Experiments" && <Experiments runId={mlRun} />}
+              {page === "Models" && <Models overview={data} onRun={id => { setMlRun(id); navigate("Experiments"); }} />}
+            </Suspense>
+          ) : !data ? (
             <section className="mx-auto mt-10 max-w-xl rounded-lg border border-border bg-card p-8 text-center shadow-sm" role="status">
               <div className={`mx-auto flex size-11 items-center justify-center rounded-full ${apiConnected ? "bg-status-queued/10 text-status-queued" : "bg-status-failed/10 text-status-failed"}`}>
                 <FileWarning className="size-5" />
@@ -591,6 +612,9 @@ export default function LovableDashboard() {
               >
                 <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
                 Retry connection
+              </button>
+              <button type="button" className="ml-3 text-sm text-primary underline" onClick={() => navigate("Workbook")}>
+                Open project workbook
               </button>
             </section>
           ) : <>

@@ -55,13 +55,16 @@ def _published_path(name: str) -> Path:
     return workbook_path
 
 
-def _write_atomic(path: Path, content: str) -> None:
+def _write_atomic(path: Path, content: str, *, published: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
     temporary = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(content)
+            if published:
+                # The DAG processor runs as a different user on the shared mount.
+                os.fchmod(stream.fileno(), 0o644)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -79,14 +82,15 @@ def files() -> list[dict[str, Any]]:
     for name in names:
         draft = _file_path(name)
         published = _published_path(name)
-        primary = draft if draft.is_file() else published
+        changed = draft.is_file() and (not published.is_file() or draft.read_bytes() != published.read_bytes())
+        primary = draft if changed else published
         result.append({
             "dag_id": Path(name).stem,
             "path": name,
             "description": _description_from_file(primary),
-            "draft": draft.is_file(),
+            "draft": changed,
             "published": published.is_file(),
-            "status": "draft" if draft.is_file() else "published",
+            "status": "draft" if changed else "published",
             "size_bytes": primary.stat().st_size,
         })
     return result
@@ -193,54 +197,31 @@ def _dag_metadata(content: str, *, require_ingestion: bool = True) -> dict[str, 
 def _load_with_airflow(content: str) -> dict[str, Any]:
     """Validate with local Airflow, falling back to the Airflow scheduler container."""
     script = (
-        "import json, sys; from airflow.models.dagbag import DagBag; "
-        "bag=DagBag(dag_folder=sys.argv[1], include_examples=False, safe_mode=False); "
+        "import json, pathlib, sys, tempfile; from airflow.models.dagbag import DagBag; "
+        "tmp=tempfile.TemporaryDirectory(); "
+        "pathlib.Path(tmp.name, 'candidate.py').write_bytes(sys.stdin.buffer.read()); "
+        "bag=DagBag(dag_folder=tmp.name, include_examples=False, safe_mode=False); "
         "print(json.dumps({'dag_ids': sorted(bag.dag_ids), 'errors': "
         "{str(k): str(v) for k,v in bag.import_errors.items()}}))"
     )
-    validation_root = PROJECT_ROOT / ".runtime" / "workbook-validation"
-    validation_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="dag-", dir=validation_root) as temp_dir:
-        candidate = Path(temp_dir) / "candidate.py"
-        candidate.write_text(content, encoding="utf-8")
-        env = os.environ.copy()
-        src = str(PROJECT_ROOT / "src")
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, (src, env.get("PYTHONPATH", ""))))
-        try:
-            result = subprocess.run(
-                [sys.executable, "-c", script, temp_dir],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                env=env,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ValueError(f"Airflow DAG loading check could not run: {exc}") from exc
+    # Create the private candidate in the process that will read it. A host
+    # TemporaryDirectory is not traversable by the scheduler's container UID.
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(PROJECT_ROOT / "src"), env.get("PYTHONPATH", ""))))
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script], input=content, capture_output=True,
+            text=True, timeout=30, env=env,
+        )
         if result.returncode and "No module named 'airflow'" in result.stderr:
-            container_root = os.getenv(
-                "AIRFLOW_PROJECT_DIR_IN_CONTAINER", "/opt/multimodal-biomedical-pipeline"
-            ).rstrip("/")
-            relative_dir = Path(temp_dir).relative_to(PROJECT_ROOT).as_posix()
-            container_dir = f"{container_root}/{relative_dir}"
             compose_file = PROJECT_ROOT / "docker-compose.airflow.yml"
-            try:
-                result = subprocess.run(
-                    [
-                        "docker", "compose", "-f", str(compose_file), "exec", "-T",
-                        "airflow-scheduler", "python", "-c", script, container_dir,
-                    ],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=45,
-                    env=env,
-                )
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise ValueError(
-                    "Airflow is not installed in the dashboard Python environment, and "
-                    f"the scheduler container could not validate the DAG: {exc}. Start Airflow and retry."
-                ) from exc
+            result = subprocess.run(
+                ["docker", "compose", "-f", str(compose_file), "exec", "-T",
+                 "airflow-scheduler", "python", "-c", script],
+                input=content, capture_output=True, text=True, timeout=45, env=env,
+            )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"Airflow DAG loading check could not run: {exc}") from exc
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()[-1000:]
         raise ValueError(f"Airflow DAG loading check failed: {detail}")
@@ -281,5 +262,5 @@ def publish_file(name: str, content: str | None = None) -> dict[str, Any]:
         content = _file_path(name).read_text(encoding="utf-8")
     else:
         save_file(name, content)
-    _write_atomic(_file_path(name, draft=False), content)
+    _write_atomic(_file_path(name, draft=False), content, published=True)
     return {**result, "path": name, "published": True}

@@ -46,7 +46,7 @@ function PipelineProgress({ data, pipelineDagId, pipelineRunId, pipelineRunDatas
     ? pipelineTasks.map((task) => [task.task_id, task.task_id.replaceAll("_", " ")] as [string, string])
     : getPipelineStages(pipelineRunKind, pipelineRunDataset);
   const airflowBase = data.config.airflow_api_url.replace(/\/api\/v\d+\/?$/, "");
-  return <section className="rounded-lg border border-border bg-card p-5">
+  return <section className="max-h-[45dvh] shrink-0 overflow-auto rounded-lg border border-border bg-card p-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div><h3 className="text-sm font-semibold text-foreground">Pipeline graph · <span className="font-mono text-primary">{pipelineDagId}</span></h3><p className="font-mono text-xs text-muted-foreground">{pipelineRunId}</p></div>
       <div className="flex items-center gap-2">
@@ -119,8 +119,8 @@ export function PipelinesView({
 }) {
   const [pipelineKind, setPipelineKind] = useState<"ingestion" | "silver" | "gold">("ingestion");
   const [executor, setExecutor] = useState<"local" | "spark">("local");
-  const [sparkMaster, setSparkMaster] = useState("spark://spark-master:7077");
-  const [sparkDriverHost, setSparkDriverHost] = useState("");
+  const [sparkMaster, setSparkMaster] = useState(data.config.spark_master || "spark://spark-master:7077");
+  const [sparkDriverHost, setSparkDriverHost] = useState(data.config.spark_driver_host || "");
   const [ingestionDagId, setIngestionDagId] = useState("thesis_ingestion");
   useEffect(() => {
     if (pipelineKind !== "ingestion" || !ingestionDags.length) return;
@@ -144,8 +144,8 @@ export function PipelinesView({
     : data.datasets;
 
   if (page === "Running pipelines") {
-    return (<div className="space-y-5">
-      <section className="overflow-hidden rounded-lg border border-border bg-card">
+    return (<div className="h-full">
+      <section className="flex h-full flex-col overflow-auto rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
@@ -160,9 +160,9 @@ export function PipelinesView({
             {airflowError}
           </div>
         )}
-        <div className="overflow-x-auto">
+        <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               <tr>
                 <th className="px-4 py-2.5">Pipeline</th>
                 <th className="px-4 py-2.5">DAG Run ID</th>
@@ -213,7 +213,7 @@ export function PipelinesView({
     const airflowBase = data.config.airflow_api_url.replace(/\/api\/v\d+\/?$/, "");
 
     return (
-      <div className="space-y-6">
+      <div className="h-full space-y-6 overflow-auto">
         <section className="rounded-lg border border-border bg-card p-5">
           <h2 className="text-sm font-semibold text-foreground">Run a pipeline</h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -229,6 +229,7 @@ export function PipelinesView({
                   const next = e.target.value as "ingestion" | "silver" | "gold";
                   setPipelineKind(next);
                   if (next === "ingestion") setExecutor("local");
+                  else if (pipelineKind === "ingestion") setExecutor(data.config.executor ?? "local");
                   if (next === "silver") setSelected(silverRegistry[0]?.dataset_id ?? "");
                 }}
                 className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
@@ -336,7 +337,7 @@ export function PipelinesView({
 
   if (page === "Airflow runs") {
     return (
-      <section className="overflow-hidden rounded-lg border border-border bg-card">
+      <section className="flex h-full flex-col overflow-auto rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold text-foreground">
             Airflow DAG runs <span className="ml-1 font-mono text-muted-foreground">({filteredAirflow.length})</span>
@@ -348,9 +349,9 @@ export function PipelinesView({
             Airflow API not connected · {airflowError}
           </div>
         )}
-        <div className="overflow-x-auto">
+        <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               <tr>
                 <th className="px-4 py-2.5">DAG</th>
                 <th className="px-4 py-2.5">Run ID</th>
@@ -385,7 +386,7 @@ export function PipelinesView({
 
   if (page === "Failures & retries") {
     return (
-      <section className="overflow-hidden rounded-lg border border-border bg-card">
+      <section className="flex h-full flex-col overflow-auto rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold text-foreground">
             Ingestion failures <span className="ml-1 font-mono text-muted-foreground">({filteredFailures.length})</span>
@@ -397,9 +398,9 @@ export function PipelinesView({
             {notice}
           </div>
         )}
-        <div className="overflow-x-auto">
+        <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               <tr>
                 <th className="px-4 py-2.5">Dataset</th>
                 <th className="px-4 py-2.5">Failed at</th>
@@ -445,16 +446,16 @@ export function PipelinesView({
   }
 
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-card">
+    <section className="flex h-full flex-col overflow-auto rounded-lg border border-border bg-card">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">
           Catalog run history <span className="ml-1 font-mono text-muted-foreground">({filteredRuns.length})</span>
         </h2>
         <span className="text-xs text-muted-foreground">Most recent 100 catalog runs</span>
       </div>
-      <div className="overflow-x-auto">
+      <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full text-left text-sm">
-          <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <thead className="sticky top-0 z-10 border-b border-border bg-muted text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             <tr>
               <th className="px-4 py-2.5">Dataset</th>
               <th className="px-4 py-2.5">Run ID</th>

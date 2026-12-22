@@ -127,6 +127,8 @@ services:
         condition: service_completed_successfully
     env_file: [.env]
     environment:
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "15"
+      AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "15"
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/

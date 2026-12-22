@@ -11,7 +11,7 @@ Sources checked for the initial writing guidance. This is not yet a full literat
 
 ## Verified sources for related work
 
-Read on 2026-12-01; repository evidence was rechecked on 2026-12-03. The locators identify where the claims used in the draft are supported.
+Read on 2026-12-01; repository evidence was rechecked on 2026-12-15. The locators identify where the claims used in the draft are supported.
 
 | Key | Full citation | Type and locator | Supported claim and limitation |
 |---|---|---|---|
@@ -23,13 +23,14 @@ Read on 2026-12-01; repository evidence was rechecked on 2026-12-03. The locator
 
 ## Project evidence inventory
 
-The current repository revision is `468e920`, rechecked on 2026-12-11. This revision identifies the implementation snapshot used for the current draft; it does not replace run identifiers or result manifests.
+The current repository revision is `778ff67`, rechecked on 2026-12-21. This revision identifies the implementation snapshot used for the current draft; it does not replace run identifiers or result manifests.
 
 - Implementation: `src/thesis_ingest/` — inspect exact current behavior before describing it.
 - Orchestration: `dags/`, `src/thesis_ingest/workflows/`.
 - Transformation design: `docs/transformations/`.
 - Storage and processing design: `docs/gcp-storage.md`, `docs/spark-processing.md`.
 - Existing outputs and run evidence: TODO: locate/identify reliable, shareable artifacts; do not include local secrets or patient data.
+- Thesis formatting artifacts: `thesis/FinalProject-PU12(EN)-v20231221/`, `thesis/live.main.tex`, and `thesis/Z3-PU12 _THESIS FORMATTING GUIDELINES.docx`, discovered locally on 2026-12-21. These support template reconciliation and layout decisions only. TODO: verify authority, currency, and applicability with the programme/supervisor before treating any formatting rule as mandatory.
 
 ## Literature review TODOs
 
@@ -53,3 +54,23 @@ The current `thesis/draft.md` cites the seven sources below. Each has a matching
 | Peffers et al. (2007) | Guidance entry present | Confirm the design-science framing with the supervisor before presenting it as the thesis method |
 
 TODO: add dataset-specific primary citations and modality-method sources before the related-work chapter is considered complete.
+
+## Sources for the PU12 LaTeX draft
+
+Accessed 2026-12-21. The eight keys used in the draft resolve to [the BibTeX file](FinalProject-PU12%28EN%29-v20231221/Bibliography.bib). The sources below document the data and their definitions. All local counts and checks come from project records.
+
+| Key | Full citation and original source | Type and supported claim |
+|---|---|---|
+| Nemcova2024 | Nemcova, A., Smisek, R., Vargova, E., Maršánová, L., Vitek, M., Smital, L., Filipenska, M., Sikorova, P., & Gálík, P. (2024). *Brno University of Technology Smartphone PPG Database (BUT PPG)* (version 2.0.0). PhysioNet. [DOI](https://doi.org/10.13026/tn53-8153) | [Release documentation](https://physionet.org/content/butppg/2.0.0/), Methods, Data Description and Access. Recording-level binary quality and reference heart rate in `quality-hr-ann.csv`. Open access under Creative Commons Attribution 4.0 International. |
+| Nemcova2021 | Nemcova, A., Vargova, E., Smisek, R., Marsanova, L., Smital, L., & Vitek, M. (2021). Brno University of Technology Smartphone PPG Database (BUT PPG): Annotated dataset for PPG quality assessment and heart rate estimation. *BioMed Research International, 2021*, 3453007. [DOI](https://doi.org/10.1155/2021/3453007) | [Original paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC8440059/pdf/), annotation method and reference heart rate. Use the versioned release record for the current files. |
+| Oliveira2022Data | Oliveira, J., Renna, F., Costa, P., Nogueira, M., Oliveira, A. C., Elola, A., Ferreira, C., Jorge, A., Bahrami Rad, A., Reyna, M., Sameni, R., Clifford, G., & Coimbra, M. (2022). *The CirCor DigiScope Phonocardiogram Dataset* (version 1.0.3). PhysioNet. [DOI](https://doi.org/10.13026/tshs-mw03) | [Release documentation](https://physionet.org/content/circor-heart-sound/1.0.3/), subject data dictionary and Access. Subject-level murmur and outcome fields, several recordings per subject. Open access under Open Data Commons Attribution License v1.0. |
+| Oliveira2022Paper | Oliveira, J., Renna, F., Costa, P. D., Nogueira, M., Oliveira, C., Ferreira, C., Jorge, A., Mattos, S., Hatem, T., Tavares, T., Elola, A., Bahrami Rad, A., Sameni, R., Clifford, G. D., & Coimbra, M. T. (2022). The CirCor DigiScope dataset: From murmur detection to murmur classification. *IEEE Journal of Biomedical and Health Informatics, 26*(6), 2524–2535. [DOI](https://doi.org/10.1109/JBHI.2021.3137048) | [Original paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC9253493/pdf/), recording sites and annotation context. Its collection size is distinct from the evaluation subset. |
+| Pollard2026 | Pollard, T., Moody, B. E., Lehman, L., Gow, B., Fernandes, C., Xie, C., Johnson, A., Mark, R. G., & Heldt, T. (2026). PhysioNet as a global platform for biomedical research. *Nature Health, 1*(8), 792–795. [DOI](https://doi.org/10.1038/s44360-026-00096-z) | [Platform paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC13641116/), opening section and platform history. Documents hosting and dissemination of biomedical resources. |
+
+The full entries for Kahn2016Harmonized, W3C2013PROV and Armbrust2021Lakehouse are above. On 2026-12-21 the draft used the Kahn framework's three categories, the W3C definition of derivation in sections 2 and 5, and the lakehouse paper's abstract and metadata discussion. These motivate design choices. None measures this project's performance.
+
+### Local and formatting sources checked on 2026-12-21
+
+- Silesian University of Technology. [Z3-PU12 thesis formatting guidelines](Z3-PU12%20_THESIS%20FORMATTING%20GUIDELINES.docx). Supplied English guidelines for electronic margins, text, chapters, bilingual front matter and references. The accompanying [original PU12 files](PU12-original.zip) provided the logo and document structure. Confirm any additional faculty or supervisor requirements.
+- The Barlow Project Authors. *Barlow*, version 1.408. [Font files and SIL Open Font License 1.1](https://github.com/google/fonts/tree/main/ofl/barlow). Bundled for compilation from a fresh checkout. The licence is retained in the Fonts folder.
+- Project repository, revision `778ff6732228c1377dd47405f4979ace9b39b75f`, and the separately identified working-tree extension. [Evidence map](evidence-map.md), [historical run log](ml-readiness-evidence.md) and [fixture outcomes](evidence/2026-12-21-fixtures.xml). The appendix lists relevant implementation paths and runs. Historical cohort identities, raw run outputs and independent repeatability remain to be verified.

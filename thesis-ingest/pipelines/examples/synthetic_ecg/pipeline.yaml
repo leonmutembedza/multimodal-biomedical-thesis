@@ -1,0 +1,5 @@
+id: synthetic_ecg
+version: "1.0"
+schedule: null
+config:
+  scale: 2

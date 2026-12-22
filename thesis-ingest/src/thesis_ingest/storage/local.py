@@ -5,6 +5,12 @@ from urllib.parse import urlsplit
 from thesis_ingest.config import PROJECT_ROOT, Settings
 
 
+def restore_output_acl(path: Path) -> None:
+    """Unmask inherited POSIX grants that tempfile hides with 0700 or 0600."""
+    if hasattr(os, "listxattr") and "system.posix_acl_access" in os.listxattr(path, follow_symlinks=False):
+        path.chmod(0o770 if path.is_dir() else 0o660)
+
+
 class LocalStorage:
     def __init__(self, root: Path, fallback_roots: tuple[Path, ...] = (), scheme: str = "bronze"):
         self.root = self._absolute(root)

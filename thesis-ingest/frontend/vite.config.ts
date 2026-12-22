@@ -18,6 +18,12 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
+        configure(proxy) {
+          proxy.on('proxyReq', (outgoing, request) => {
+            // Replace any caller-supplied header before forwarding through loopback.
+            outgoing.setHeader('X-Dashboard-Peer', request.socket.remoteAddress || 'unknown');
+          });
+        },
       },
       '/dicom-web': {
         target: 'http://127.0.0.1:8000',

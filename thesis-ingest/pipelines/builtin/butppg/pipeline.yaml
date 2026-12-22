@@ -1,0 +1,7 @@
+id: butppg
+version: "v3"
+schedule: null
+steps:
+  - {id: ingest, entrypoint: "builtins:ingest", runtime: python, layer: bronze, depends_on: []}
+  - {id: silver, entrypoint: "builtins:silver", runtime: python, layer: silver, depends_on: [ingest]}
+  - {id: gold, entrypoint: "builtins:gold", runtime: python, layer: gold, depends_on: [silver]}
