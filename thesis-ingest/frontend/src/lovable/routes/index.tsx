@@ -115,7 +115,13 @@ export default function LovableDashboard() {
   useEffect(() => {
     if (page === "Workbook") setWorkbookOpened(true);
   }, [page]);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ Pipelines: true, "AI/ML": true });
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({
+    Pipelines: true,
+    "Bronze Layer": true,
+    "Silver Layer": true,
+    "Gold Layer": true,
+    "AI/ML": true,
+  });
   useEffect(() => {
     const group = NAV_GROUPS.find(({ items }) => items.some(([, target]) => target === page));
     if (group) setExpanded(prev => ({ ...prev, [group.title]: true }));

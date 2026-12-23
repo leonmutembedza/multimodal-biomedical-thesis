@@ -75,6 +75,11 @@ def validate(files):
         r"[\w][\w.-]{0,63}", cfg["version"]
     ):
         raise ValueError("Use a quoted version string such as '1.0'")
+    config = cfg.get("config", {})
+    if not isinstance(config.get("dataset_name", cfg["id"]), str) or not re.fullmatch(
+        r"[a-z][a-z0-9_]{0,47}", config.get("dataset_name", cfg["id"])
+    ):
+        raise ValueError("config.dataset_name must be a lowercase dataset name")
     schedule = cfg.get("schedule")
     if schedule is not None and (
         not isinstance(schedule, str)
@@ -228,3 +233,51 @@ def projects():
                 "digest": None,
             }
     return list(items.values())
+
+
+def create_project(files):
+    cfg = _config(files)
+    root = _root(cfg["id"])
+    try:
+        root.mkdir(parents=True)
+    except FileExistsError:
+        raise ValueError("That project already exists") from None
+    _write(root / "draft.json", files)
+    return {"id": cfg["id"]}
+
+
+def manage_project(key, new_id=None):
+    """Retain the original release snapshots when removing a project from discovery."""
+    root = _root(key)
+    if (BUILTINS / key).exists() or root.is_symlink():
+        raise PermissionError("Protected project")
+    if not (root / "draft.json").is_file():
+        raise FileNotFoundError(key)
+    with (root / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if new_id is not None:
+            dest = _root(new_id)
+            if dest.exists() or dest.is_symlink() or (BUILTINS / new_id).exists():
+                raise ValueError("That project already exists")
+            files = read(key)
+            source = files["pipeline.yaml"]
+            mapping = yaml.compose(source)
+            node = next(value for field, value in mapping.value if field.value == "id")
+            files["pipeline.yaml"] = (
+                source[: node.start_mark.index]
+                + json.dumps(new_id)
+                + source[node.end_mark.index :]
+            )
+            if _config(files)["id"] != new_id:
+                raise ValueError("Cannot update the manifest ID")
+        trash = ROOT / ".trash"
+        trash.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(dir=trash)) / key
+        root.rename(backup)
+        if new_id is not None:
+            try:
+                create_project(files)
+            except Exception:
+                backup.rename(root)
+                raise
+    return {"id": new_id}

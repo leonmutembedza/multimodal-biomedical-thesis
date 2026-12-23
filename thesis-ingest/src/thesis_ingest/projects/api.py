@@ -73,6 +73,7 @@ def dispatch(method, path, body, headers) -> dict:
         "test",
         "run",
         "rollback",
+        "explorer",
     }:
         raise ValueError("Unknown project route")
     if not shared and not workbook.api_is_loopback():
@@ -82,6 +83,24 @@ def dispatch(method, path, body, headers) -> dict:
     if not isinstance(body, dict) or not body:
         raise ValueError("Expected a nonempty JSON object")
 
+    if action == "explorer":
+        if shared:
+            raise PermissionError("Explorer changes require a local dashboard")
+        kind, operation = body.get("kind"), body.get("operation")
+        key = body.get("id")
+        if operation == "create" and kind == "project":
+            return registry.create_project(body.get("files"))
+        if operation not in ("rename", "delete") or not isinstance(key, str):
+            raise ValueError("Invalid explorer action")
+        new_id = body.get("name") if operation == "rename" else None
+        if operation == "rename" and not isinstance(new_id, str):
+            raise ValueError("A new name is required")
+        if kind == "dag":
+            return workbook.manage_dag(key, new_id)
+        if kind == "project":
+            return registry.manage_project(key, new_id)
+        raise ValueError("Unknown explorer item")
+
     files = body.get("files")
     release_action = action in {"run", "rollback"}
     project_id = _project_id(body.get("id")) if release_action else _draft_id(files)
@@ -89,7 +108,17 @@ def dispatch(method, path, body, headers) -> dict:
         raise PermissionError("Project access denied")
 
     if action in {"validate", "test"}:
-        response = {"manifest": registry.validate(files)}
+        manifest = registry.validate(files)
+        if action == "validate" and body.get("dataset_name") is not None:
+            if shared:
+                raise PermissionError(
+                    "Dataset storage setup requires the local dashboard"
+                )
+            from .setup import prepare
+
+            files, manifest, storage = prepare(files, body["dataset_name"])
+            return {"manifest": manifest, "files": files, "storage": storage}
+        response = {"manifest": manifest}
         if action == "test":
             from . import runner
 

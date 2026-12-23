@@ -120,3 +120,22 @@
   }
   [popover] button:enabled:hover { background: #0078d4; color: white; }
 }
+
+.project-explorer .explorer-menu[popover] {
+  position: fixed;
+  inset: auto;
+  min-width: 154px;
+  position-anchor: none;
+  z-index: 9999;
+}
+.project-explorer .explorer-row input:focus,
+.project-explorer .explorer-row select:focus {
+  outline: 1px solid #0078d4;
+  outline-offset: -1px;
+}
+.project-explorer .explorer-row select {
+  min-width: 0;
+  width: 100%;
+  background: light-dark(#fff, #313131);
+  color: inherit;
+}

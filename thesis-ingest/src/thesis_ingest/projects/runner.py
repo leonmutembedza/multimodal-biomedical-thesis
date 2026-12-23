@@ -33,6 +33,10 @@ def run_step(manifest, step_id, run_id, attempt, inputs):
     from . import builtins, catalog, isolation
 
     key = manifest["id"]
+    dataset_name = manifest.get("config", {}).get("dataset_name", key)
+    if not isinstance(dataset_name, str) or not dataset_name:
+        raise ValueError("Published pipeline has no dataset name")
+    os.environ["PIPELINE_DATASET_NAME"] = dataset_name
     digest = manifest["digest"]
     # Re-resolve the exact release, including older versions during a retry.
     release = next(

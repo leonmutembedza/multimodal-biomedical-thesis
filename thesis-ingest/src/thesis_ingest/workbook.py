@@ -86,6 +86,7 @@ def files() -> list[dict[str, Any]]:
         primary = draft if changed else published
         result.append({
             "dag_id": Path(name).stem,
+            **({"protected": True} if (DAGS_DIR / name).is_file() else {}),
             "path": name,
             "description": _description_from_file(primary),
             "draft": changed,
@@ -264,3 +265,62 @@ def publish_file(name: str, content: str | None = None) -> dict[str, Any]:
         save_file(name, content)
     _write_atomic(_file_path(name, draft=False), content, published=True)
     return {**result, "path": name, "published": True}
+
+
+def _renamed_source(source: str, old: str, new: str) -> str:
+    """Replace only the DAG declaration, preserving comments and formatting."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError("Fix the draft syntax before renaming the DAG") from exc
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.func.id != "DAG":
+            continue
+        node = next((kw.value for kw in call.keywords if kw.arg == "dag_id"), None)
+        if node is None and call.args:
+            node = call.args[0]
+        if isinstance(node, ast.Constant) and node.value == old:
+            lines = source.encode().splitlines(keepends=True)
+            start = sum(map(len, lines[:node.lineno - 1])) + node.col_offset
+            end = sum(map(len, lines[:node.end_lineno - 1])) + node.end_col_offset
+            return (source.encode()[:start] + json.dumps(new).encode() + source.encode()[end:]).decode()
+    raise ValueError("The DAG must declare its current filename as a literal DAG ID")
+
+
+def manage_dag(dag_id: str, new_id: str | None = None):
+    old = _filename(dag_id)
+    if (DAGS_DIR / old).exists():
+        raise PermissionError("Built-in DAG files are protected")
+    paths = [_file_path(old), _file_path(old, draft=False)]
+    if not any(path.is_file() for path in paths):
+        raise FileNotFoundError(old)
+    if any((root / old).is_symlink() for root in (DRAFT_DIR, WORKBOOK_DIR)):
+        raise ValueError("Symlinked DAG files are unsupported")
+    replacements = []
+    if new_id is not None:
+        new = _filename(new_id)
+        if any((root / new).exists() or (root / new).is_symlink() for root in (DAGS_DIR, WORKBOOK_DIR, DRAFT_DIR)):
+            raise ValueError("That DAG already exists")
+        for path in paths:
+            if path.exists():
+                replacements.append((path.with_name(new), _renamed_source(path.read_text(), dag_id, new_id)))
+    trash = PROJECT_ROOT / ".runtime" / "workbook-trash"
+    trash.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(dir=trash))
+    moved, written = [], []
+    try:
+        for i, path in enumerate(paths):
+            if path.exists():
+                saved = backup / f"{i}-{old}"
+                path.rename(saved)
+                moved.append((saved, path))
+        for path, source in replacements:
+            _write_atomic(path, source, published=path.parent == WORKBOOK_DIR.resolve())
+            written.append(path)
+    except OSError:
+        for path in written:
+            path.unlink(missing_ok=True)
+        for saved, path in moved:
+            saved.rename(path)
+        raise
+    return {"dag_id": new_id}

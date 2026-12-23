@@ -81,6 +81,7 @@ def save(body):
     values = _values | updates
     _FILE.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile("w", dir=_FILE.parent, delete=False) as tmp:
+        os.fchmod(tmp.fileno(), 0o600)
         json.dump(values, tmp)
     os.replace(tmp.name, _FILE)
     _values = values
